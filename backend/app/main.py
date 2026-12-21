@@ -1,7 +1,7 @@
 
 from fastapi import FastAPI
 
-from app.routers import restaurants, dishes
+from app.routers import restaurants, dishes , cart , orders
 
 app = FastAPI(
     title="Ordexa Commerce API",
@@ -20,3 +20,5 @@ def health_check():
 
 app.include_router(restaurants.router)
 app.include_router(dishes.router)
+app.include_router(cart.router)
+app.include_router(orders.router)
