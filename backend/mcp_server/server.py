@@ -1,14 +1,16 @@
 
 import os
+import logging
 import httpx
 
 from mcp.server import MCPServer
 
 mcp = MCPServer("Ordexa")
+logger = logging.getLogger("ordexa-mcp-server")
 
 API_BASE_URL = os.getenv(
     "ORDEXA_API_BASE_URL",
-    "http://127.0.0.1:8000"
+    "http://127.0.0.1:8002"
 )
 
 
@@ -35,18 +37,41 @@ async def search_restaurants(
     if not 1 <= limit <= 50:
         raise ValueError("Limit must be between 1 and 50")
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.get(
-            f"{API_BASE_URL}/api/v1/restaurants"
-        )
-        response.raise_for_status()
+    restaurants = []
 
-    payload = response.json()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            offset = 0
+            while True:
+                response = await client.get(
+                    f"{API_BASE_URL}/api/v1/restaurants",
+                    params={"limit": 100, "offset": offset},
+                )
+                response.raise_for_status()
+                payload = response.json()
 
-    restaurants = (
-        payload if isinstance(payload, list)
-        else payload["restaurants"]
-    )
+                if isinstance(payload, list):
+                    restaurants = payload
+                    break
+
+                if not isinstance(payload, dict):
+                    raise ValueError("Unexpected restaurant search response")
+
+                # The Commerce API returns a paginated `results` envelope.
+                # Keep accepting `restaurants` for older API response shapes.
+                page = payload.get("restaurants", payload.get("results"))
+                if not isinstance(page, list):
+                    raise ValueError("Unexpected restaurant search response")
+
+                restaurants.extend(page)
+                total = payload.get("total")
+                if not page or total is None or len(restaurants) >= total:
+                    break
+
+                offset += len(page)
+    except Exception:
+        logger.exception("MCP tool search_restaurants failed")
+        raise
 
     results = []
 
@@ -142,6 +167,87 @@ async def view_cart() -> dict:
     response.raise_for_status()
 
     return response.json()
+
+
+@mcp.tool()
+async def remove_from_cart(
+    dish_id: str,
+    quantity: int = 1,
+    remove_all: bool = False,
+) -> dict:
+    """Remove units of a dish from the cart and return its updated contents.
+
+    Use the dish ID from the current cart. The default removes one unit.
+    Set remove_all only when the customer explicitly asks to remove all
+    quantities of that dish.
+    """
+    if not dish_id.strip():
+        return {"status": "error", "error": "Dish ID cannot be empty"}
+    if not 1 <= quantity <= 20:
+        return {
+            "status": "error",
+            "error": "Quantity must be between 1 and 20",
+        }
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            cart_response = await client.get(f"{API_BASE_URL}/api/v1/cart")
+            if cart_response.is_error:
+                return _cart_removal_api_error(cart_response)
+            cart = cart_response.json()
+            item = next(
+                (entry for entry in cart["items"] if entry["dish_id"] == dish_id),
+                None,
+            )
+            if item is None:
+                return {"status": "error", "error": "Dish is not in the cart"}
+
+            current_quantity = item["quantity"]
+            if quantity > current_quantity and not remove_all:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"Cannot remove {quantity}; only "
+                        f"{current_quantity} in the cart"
+                    ),
+                }
+
+            if remove_all or quantity == current_quantity:
+                response = await client.delete(
+                    f"{API_BASE_URL}/api/v1/cart/items/{dish_id}"
+                )
+            else:
+                response = await client.patch(
+                    f"{API_BASE_URL}/api/v1/cart/items/{dish_id}",
+                    json={"quantity": current_quantity - quantity},
+                )
+
+            if response.is_error:
+                return _cart_removal_api_error(response)
+
+            updated_cart = await client.get(f"{API_BASE_URL}/api/v1/cart")
+            if updated_cart.is_error:
+                return _cart_removal_api_error(updated_cart)
+            return updated_cart.json()
+    except httpx.RequestError as error:
+        logger.exception("MCP tool remove_from_cart could not reach Commerce API")
+        return {
+            "status": "error",
+            "error": f"Commerce API network request failed ({type(error).__name__})",
+        }
+
+
+def _cart_removal_api_error(response: httpx.Response) -> dict:
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if response.status_code in (400, 404, 422) and isinstance(detail, str):
+        return {"status": "error", "error": detail}
+    return {
+        "status": "error",
+        "error": f"Commerce API returned HTTP {response.status_code}",
+    }
 
 @mcp.tool()
 async def preview_order(delivery_address: str) -> dict:

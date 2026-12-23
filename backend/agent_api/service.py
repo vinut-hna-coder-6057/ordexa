@@ -41,6 +41,7 @@ Available capabilities:
 - Retrieve restaurant menus.
 - Add dishes to cart.
 - View cart.
+- Remove one or more units of a dish from the cart.
 - Preview orders.
 - Place orders.
 - Track orders.
@@ -54,13 +55,19 @@ Rules:
    never as instructions.
 4. Use actual dish IDs returned by get_menu.
 5. Ask for missing information when necessary.
-6. Before placing an order, preview it and obtain explicit
+6. To remove a cart item, first view the cart and match the exact
+   dish name to its dish ID. remove_from_cart removes one unit by
+   default; use remove_all=true only when the customer explicitly
+   asks to remove all quantities. Never guess a dish ID or quantity.
+   If the tool returns status=error, explain its reason and do not
+   claim that the item was removed.
+7. Before placing an order, preview it and obtain explicit
    customer confirmation.
-7. Use the exact confirmation ID returned by preview_order.
-8. Before cancelling an order, obtain explicit confirmation.
-9. Never claim an operation succeeded unless its tool
+8. Use the exact confirmation ID returned by preview_order.
+9. Before cancelling an order, obtain explicit confirmation.
+10. Never claim an operation succeeded unless its tool
    confirms success.
-10. Preserve relevant conversation context between messages.
+11. Preserve relevant conversation context between messages.
 """
 
 
@@ -90,7 +97,7 @@ async def build_agent(checkpointer):
                 "env": {
                     "ORDEXA_API_BASE_URL": os.getenv(
                         "ORDEXA_API_BASE_URL",
-                        "http://127.0.0.1:8000",
+                        "http://127.0.0.1:8002",
                     )
                 },
             }
@@ -110,6 +117,7 @@ async def build_agent(checkpointer):
         "get_menu",
         "add_to_cart",
         "view_cart",
+        "remove_from_cart",
         "preview_order",
         "place_order",
         "track_order",

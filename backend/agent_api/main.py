@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
@@ -36,6 +37,19 @@ def _safe_error_message(error: Exception) -> str:
     message = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", message)
     message = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED]", message)
     return message[:500]
+
+
+def _safe_error_traceback(error: Exception) -> str:
+    details = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        secret = os.getenv(name)
+        if secret:
+            details = details.replace(secret, "[REDACTED]")
+    details = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", details)
+    details = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED]", details)
+    return details
 
 
 @asynccontextmanager
@@ -110,6 +124,19 @@ app = FastAPI(
     description="HTTP interface for the Ordexa Gemini and LangGraph agent.",
     version="1.0.0",
     lifespan=lifespan,
+)
+
+# Allow the local Vite development server to call the Agent API directly.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -195,13 +222,32 @@ async def chat(
         ]
         if tool_errors:
             tool_names = sorted({message.name for message in tool_errors})
-            logger.warning(
-                "Commerce API tool execution failed; tools=%s",
-                tool_names,
-            )
+            for tool_error in tool_errors:
+                logger.error(
+                    "MCP tool execution failed; tool=%s detail=%s",
+                    tool_error.name,
+                    _safe_error_message(
+                        RuntimeError(str(tool_error.content))
+                    ),
+                )
+            if "remove_from_cart" in tool_names:
+                detail = (
+                    "Cart removal could not be completed. Check the cart "
+                    "item and quantity, then try again."
+                )
+            elif "search_restaurants" in tool_names:
+                detail = (
+                    "Restaurant search could not reach the Commerce API. "
+                    "Check that it is running on port 8002 and retry."
+                )
+            else:
+                detail = (
+                    "A Commerce operation failed. Check the request details "
+                    "and try again."
+                )
             raise HTTPException(
                 status_code=502,
-                detail="Commerce API tool execution failed.",
+                detail=detail,
             )
 
         # Extract the final assistant response.
@@ -276,10 +322,11 @@ async def chat(
             stage = "Agent execution"
             detail = "The assistant could not process your request."
         logger.error(
-            "%s failed (%s): %s",
+            "%s failed (%s): %s\n%s",
             stage,
             error_name,
             _safe_error_message(error),
+            _safe_error_traceback(error),
         )
 
         raise HTTPException(

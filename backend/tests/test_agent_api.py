@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -115,7 +116,7 @@ def test_agent_factory_discovers_and_wires_all_mcp_tools(monkeypatch):
     assert "tools" in node_names
 
 
-def test_tool_execution_error_is_not_reported_as_success(monkeypatch, tmp_path):
+def test_tool_execution_error_returns_useful_safe_detail(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(
         agent_api,
         "CHECKPOINT_DB_PATH",
@@ -128,7 +129,7 @@ def test_tool_execution_error_is_not_reported_as_success(monkeypatch, tmp_path):
                 "messages": [
                     HumanMessage(content="Search restaurants"),
                     ToolMessage(
-                        content="Tool failed",
+                        content="Connection refused while reaching the Commerce API",
                         tool_call_id="call-1",
                         name="search_restaurants",
                         status="error",
@@ -141,13 +142,119 @@ def test_tool_execution_error_is_not_reported_as_success(monkeypatch, tmp_path):
         return FailedToolAgent()
 
     monkeypatch.setattr(agent_api, "build_agent", build_failed_tool_agent)
+    caplog.set_level(logging.ERROR, logger="ordexa-agent-api")
     with TestClient(agent_api.app) as client:
         response = client.post(
             "/api/v1/assistant/chat",
             json={"session_id": "tool_error", "message": "Find restaurants"},
         )
     assert response.status_code == 502
-    assert response.json()["detail"] == "Commerce API tool execution failed."
+    assert "Restaurant search" in response.json()["detail"]
+    assert "port 8002" in response.json()["detail"]
+    assert "search_restaurants" in caplog.text
+    assert "Connection refused" in caplog.text
+
+
+def test_cart_removal_tool_error_is_not_misreported_as_network_failure(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        agent_api,
+        "CHECKPOINT_DB_PATH",
+        tmp_path / "cart-remove-error.sqlite3",
+    )
+
+    class FailedRemovalAgent:
+        async def ainvoke(self, *args, **kwargs):
+            return {
+                "messages": [
+                    HumanMessage(content="Remove a dish"),
+                    ToolMessage(
+                        content="Dish is not in the cart",
+                        tool_call_id="remove-call",
+                        name="remove_from_cart",
+                        status="error",
+                    ),
+                    AIMessage(content="Removal failed."),
+                ]
+            }
+
+    async def build_failed_removal_agent(checkpointer):
+        return FailedRemovalAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_failed_removal_agent)
+    with TestClient(agent_api.app) as client:
+        response = client.post(
+            "/api/v1/assistant/chat",
+            json={"session_id": "remove_error", "message": "Remove a dish"},
+        )
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "cart" in detail.lower()
+    assert "quantity" in detail.lower()
+    assert "could not reach" not in detail.lower()
+
+
+def test_agent_factory_defaults_mcp_to_commerce_port_8002(monkeypatch):
+    from agent_api import service
+
+    captured = {}
+    monkeypatch.delenv("ORDEXA_API_BASE_URL", raising=False)
+    monkeypatch.setattr(service, "ChatGoogleGenerativeAI", lambda **kwargs: CountingModel())
+
+    class CaptureClient:
+        def __init__(self, servers):
+            captured.update(servers)
+
+        async def get_tools(self):
+            raise RuntimeError("Stop after capturing MCP configuration")
+
+    monkeypatch.setattr(service, "MultiServerMCPClient", CaptureClient)
+
+    async def build_and_capture():
+        async with AsyncSqliteSaver.from_conn_string(":memory:") as checkpointer:
+            await checkpointer.setup()
+            try:
+                await service.build_agent(checkpointer)
+            except service.MCPConnectionError:
+                pass
+
+    asyncio.run(build_and_capture())
+    assert captured["ordexa"]["env"]["ORDEXA_API_BASE_URL"] == "http://127.0.0.1:8002"
+
+
+def test_agent_failure_logs_redacted_traceback_and_returns_safe_detail(
+    monkeypatch, tmp_path, caplog
+):
+    secret = "test-gemini-key-that-must-stay-private"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    monkeypatch.setattr(
+        agent_api,
+        "CHECKPOINT_DB_PATH",
+        tmp_path / "agent-exception.sqlite3",
+    )
+
+    class BrokenAgent:
+        async def ainvoke(self, *args, **kwargs):
+            raise RuntimeError(f"upstream failed with {secret}")
+
+    async def build_broken_agent(checkpointer):
+        return BrokenAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_broken_agent)
+    caplog.set_level(logging.ERROR, logger="ordexa-agent-api")
+    with TestClient(agent_api.app) as client:
+        response = client.post(
+            "/api/v1/assistant/chat",
+            json={"session_id": "redacted_exception", "message": "Find restaurants"},
+        )
+
+    assert response.status_code == 502
+    assert secret not in response.text
+    assert secret not in caplog.text
+    assert "Traceback (most recent call last)" in caplog.text
+    assert "RuntimeError" in caplog.text
 
 
 def test_startup_failure_reports_unavailable_without_secret_details(monkeypatch, tmp_path):
