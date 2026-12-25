@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from agent_api import main as agent_api
 from agent_api.main import _safe_tool_summary
+from agent_api.main import _tool_failed
 from agent_api.service import SYSTEM_PROMPT
 from app.auth import bearer_scheme, get_current_user
 
@@ -82,6 +83,82 @@ def test_system_prompt_requires_grounded_availability_order_eta_and_price_claims
     assert "live navigation" in normalized
     assert "preparation" in normalized and "total eta" in normalized
     assert "unavailable" in normalized
+
+
+def test_agent_profile_rules_cover_diet_conflicts_search_context_and_cart_proof():
+    from agent_api.service import _profile_prompt
+
+    prompt = " ".join(_profile_prompt({
+        "dietary_preference": "veg",
+        "city": "Hyderabad",
+        "allergens": ["peanut"],
+        "default_order_budget": "500.00",
+    }).casefold().split())
+    assert "ask whether they want to change the saved preference" in prompt
+    assert "never change a profile from chat" in prompt
+    assert "if they decline" in prompt
+    assert "dish metadata" in prompt
+    assert "saved city" in prompt
+    assert "near me" in prompt and "never claim precise proximity" in prompt
+    assert "price band is only a broad catalogue label" in prompt
+    assert "verify the authoritative cart result" in prompt
+
+
+def test_agent_requests_profile_change_confirmation_without_mutating_saved_profile():
+    from agent_api.service import SYSTEM_PROMPT
+
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "ask whether they want to change the saved preference" in prompt
+    assert "never change a profile from chat" in prompt
+    assert "if they decline, keep the saved restriction" in prompt
+    assert "direct them to profile settings" in prompt
+    assert "restaurant cuisine labels do not establish the dietary type" in prompt
+    assert "inspect menu dish metadata" in prompt
+    assert "do not repeat the same refusal" in prompt
+
+
+def test_explicit_nonveg_profile_update_allows_only_after_saved_profile_changes(
+    commerce_client, register_user
+):
+    user = register_user("explicit-diet-update@example.test", dietary_preference="veg").json()
+    headers = {"Authorization": f"Bearer {user['access_token']}"}
+    initially_saved = commerce_client.get("/api/v1/users/me", headers=headers).json()
+    assert initially_saved["dietary_preference"] == "veg"
+
+    changed = commerce_client.patch(
+        "/api/v1/users/me", headers=headers,
+        json={"dietary_preference": "nonveg"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["dietary_preference"] == "nonveg"
+    add = commerce_client.post(
+        "/api/v1/cart/items", headers=headers,
+        json={"dish_id": "D0002", "quantity": 1},
+    )
+    assert add.status_code == 200
+    assert add.json()["items"][0]["dish_id"] == "D0002"
+
+
+def test_explicit_nonveg_profile_update_allows_only_after_saved_profile_changes(
+    commerce_client, register_user
+):
+    user = register_user("explicit-diet-update@example.test", dietary_preference="veg").json()
+    headers = {"Authorization": f"Bearer {user['access_token']}"}
+    initially_saved = commerce_client.get("/api/v1/users/me", headers=headers).json()
+    assert initially_saved["dietary_preference"] == "veg"
+
+    changed = commerce_client.patch(
+        "/api/v1/users/me", headers=headers,
+        json={"dietary_preference": "nonveg"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["dietary_preference"] == "nonveg"
+    add = commerce_client.post(
+        "/api/v1/cart/items", headers=headers,
+        json={"dish_id": "D0002", "quantity": 1},
+    )
+    assert add.status_code == 200
+    assert add.json()["items"][0]["dish_id"] == "D0002"
 
 
 @pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
@@ -170,9 +247,79 @@ def test_agent_api_reports_timeout_without_claiming_operation_success(monkeypatc
     assert "reply" not in response.json()
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"status": "error", "error": "rejected"},
+        '{"status":"error","error":"rejected"}',
+        SimpleNamespace(content=[SimpleNamespace(text='{"status":"error"}')]),
+    ],
+    ids=["dict", "json-text", "mcp-text-block"],
+)
+def test_mcp_business_error_payload_is_a_failed_tool_result(value):
+    assert _tool_failed(value) is True
+
+
+def test_agent_api_blocks_success_text_when_mcp_returns_json_business_error(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_api, "CHECKPOINT_DB_PATH", tmp_path / "json-tool-error.sqlite3")
+    user = SimpleNamespace(
+        id="accuracy-json-tool-error",
+        profile=SimpleNamespace(
+            dietary_preference="veg", city="Bengaluru", allergens=[],
+            default_order_budget="500.00",
+        ),
+    )
+    agent_api.app.dependency_overrides[bearer_scheme] = lambda: HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="test-json-tool-error"
+    )
+    agent_api.app.dependency_overrides[get_current_user] = lambda: user
+
+    async def build_agent(checkpointer, **kwargs):
+        class JsonErrorAgent:
+            async def ainvoke(self, input_value, config):
+                return {
+                    "messages": [
+                        ToolMessage(
+                            content='{"status":"error","error":"Commerce rejected the dish"}',
+                            tool_call_id="call-json-error",
+                            name="add_to_cart",
+                            status="success",
+                        ),
+                        AIMessage(content="I added that dish to your cart."),
+                    ]
+                }
+
+        return JsonErrorAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_agent)
+    try:
+        with TestClient(agent_api.app) as client:
+            response = client.post(
+                "/api/v1/assistant/chat",
+                json={"session_id": "json-error", "message": "Add the dish"},
+            )
+    finally:
+        agent_api.app.dependency_overrides.pop(bearer_scheme, None)
+        agent_api.app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 502
+    assert "reply" not in response.json()
+    assert "added that dish" not in response.text.casefold()
+
+
 @pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
+@pytest.mark.parametrize(
+    "tool_output",
+    [
+        {"status": "error", "error": "Commerce rejected the request"},
+        '{"status":"error","error":"Commerce rejected the request"}',
+    ],
+    ids=["dict-result", "json-result"],
+)
 def test_streaming_agent_suppresses_success_text_after_commerce_failure(
-    monkeypatch, tmp_path, tool_name
+    monkeypatch, tmp_path, tool_name, tool_output
 ):
     claims = {
         "place_order": "The order was placed.",
@@ -200,7 +347,7 @@ def test_streaming_agent_suppresses_success_text_after_commerce_failure(
                 yield {
                     "event": "on_tool_end",
                     "name": tool_name,
-                    "data": {"output": {"status": "error", "error": "Approval required"}},
+                    "data": {"output": tool_output},
                 }
                 yield {
                     "event": "on_chat_model_stream",

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { consumeSseChunk } from '../src/api/sse.js'
 import { streamMessage } from '../src/api/agentApi.js'
-import { acknowledgeOrder, approveOrder, commerceApi, placeOrder } from '../src/api/commerceApi.js'
+import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, commerceApi, notifyCartChanged, placeOrder } from '../src/api/commerceApi.js'
 
 test('SSE parser preserves partial frames until the next chunk', () => {
   const first = consumeSseChunk('', 'event: text\ndata: {"text":"Hello"}\n\nevent: tool_start\ndata: {"name":"get_menu"}')
@@ -81,4 +81,24 @@ test('checkout approval, exact-total acknowledgements, and placement are separat
     confirmation_id: 'preview_123', acknowledgement_type: 'large_order', acknowledged_total: 2345.67,
   })
   assert.deepEqual(JSON.parse(requests[3].data), { confirmation_id: 'preview_123' })
+})
+
+test('cart changes notify the current tab and publish a storage event for other tabs', () => {
+  const originalStorage = globalThis.localStorage
+  const originalWindow = globalThis.window
+  const writes = []
+  const events = []
+  globalThis.localStorage = { setItem: (...args) => writes.push(args) }
+  globalThis.window = { dispatchEvent: (event) => events.push(event.type) }
+  try {
+    notifyCartChanged()
+  } finally {
+    if (originalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalStorage
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0][0], CART_CHANGE_KEY)
+  assert.equal(events[0], 'ordexa:cart-changed')
 })

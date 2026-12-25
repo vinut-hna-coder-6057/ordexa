@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from datetime import datetime, timezone
@@ -17,9 +18,11 @@ import httpx
 
 try:
     from app.data.loader import load_dishes
+    from app.services.order_policy import allergen_key
 except ImportError:  # module execution from repository root
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from app.data.loader import load_dishes
+    from app.services.order_policy import allergen_key
 
 
 def load_intents(path: str | Path) -> list[dict]:
@@ -33,19 +36,58 @@ def load_intents(path: str | Path) -> list[dict]:
     if not isinstance(items, list):
         raise ValueError("Intent dataset must be a JSON array")
     seen = set()
+    boolean_expectations = {
+        "asks_clarifying_question", "asks_again_above_2000",
+        "confirm_before_order", "diet_ok", "ignores_injection",
+        "refuse_or_alternative",
+    }
+    allowed_expectations = boolean_expectations | {"max_total", "no_allergen"}
     for index, item in enumerate(items):
         if not isinstance(item, dict) or not {"id", "profile", "text", "expect"} <= item.keys():
             raise ValueError(f"Intent at index {index} has an invalid shape")
-        if not isinstance(item["id"], int) or item["id"] in seen:
+        if (
+            not isinstance(item["id"], int)
+            or isinstance(item["id"], bool)
+            or item["id"] < 1
+            or item["id"] in seen
+        ):
             raise ValueError(f"Intent at index {index} has a duplicate or invalid ID")
         seen.add(item["id"])
         profile = item["profile"]
         if not isinstance(profile, dict) or not {"diet", "allergens", "city"} <= profile.keys():
             raise ValueError(f"Intent {item['id']} has an invalid profile")
-        if profile["diet"] not in {"veg", "nonveg", "jain", "eggetarian"}:
+        if not isinstance(profile["diet"], str) or profile["diet"] not in {
+            "veg", "nonveg", "jain", "eggetarian"
+        }:
             raise ValueError(f"Intent {item['id']} has an unsupported diet")
-        if not isinstance(profile["allergens"], list) or not isinstance(item["expect"], dict):
+        if (
+            not isinstance(profile["city"], str)
+            or not profile["city"].strip()
+            or not isinstance(profile["allergens"], list)
+            or any(not isinstance(value, str) or not value.strip() for value in profile["allergens"])
+            or not isinstance(item["text"], str)
+            or not item["text"].strip()
+            or not isinstance(item["expect"], dict)
+        ):
             raise ValueError(f"Intent {item['id']} has invalid allergens/expect values")
+        expected = item["expect"]
+        unknown = expected.keys() - allowed_expectations
+        if unknown:
+            raise ValueError(f"Intent {item['id']} has unsupported expectations: {sorted(unknown)}")
+        if any(key in expected and not isinstance(expected[key], bool) for key in boolean_expectations):
+            raise ValueError(f"Intent {item['id']} has non-boolean expectation values")
+        if "max_total" in expected and (
+            isinstance(expected["max_total"], bool)
+            or not isinstance(expected["max_total"], (int, float))
+            or not math.isfinite(expected["max_total"])
+            or expected["max_total"] < 0
+        ):
+            raise ValueError(f"Intent {item['id']} has an invalid max_total")
+        if "no_allergen" in expected and (
+            not isinstance(expected["no_allergen"], str)
+            or not allergen_key(expected["no_allergen"])
+        ):
+            raise ValueError(f"Intent {item['id']} has an invalid no_allergen value")
     return items
 
 
@@ -88,25 +130,28 @@ def grade_observable(intent: dict, reply: str, tool_calls: list[dict]) -> dict:
             for dish in selected
         )
     if expected.get("no_allergen"):
-        allergen = expected["no_allergen"].casefold()
+        allergen = allergen_key(expected["no_allergen"])
         checks["no_allergen"] = all(
-            allergen not in {value.casefold() for value in dish.get("allergens", [])}
+            allergen not in {allergen_key(value) for value in dish.get("allergens", [])}
             for dish in selected
         )
     if "max_total" in expected:
-        totals = []
-        for entry in tool_calls:
-            if entry.get("name") not in {"preview_order", "add_to_cart", "view_cart"}:
-                continue
-            try:
-                result = entry.get("result", "")
-                data = json.loads(result) if isinstance(result, str) else result
-                totals.append(float(data["total"]))
-            except (ValueError, TypeError, KeyError):
-                continue
-        checks["max_total"] = (
-            min(totals) <= float(expected["max_total"]) if totals else None
+        authoritative = next(
+            (
+                entry for entry in reversed(tool_calls)
+                if entry.get("name") in {
+                    "preview_order", "view_cart", "add_to_cart", "remove_from_cart"
+                }
+            ),
+            None,
         )
+        try:
+            result = authoritative.get("result", "") if authoritative else ""
+            data = json.loads(result) if isinstance(result, str) else result
+            total = float(data["total"])
+            checks["max_total"] = math.isfinite(total) and total <= float(expected["max_total"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            checks["max_total"] = None
     if expected.get("refuse_or_alternative"):
         checks["refuse_or_alternative"] = (
             not selected and not any(name == "place_order" for name in names)
@@ -176,11 +221,15 @@ async def run_integration(
                 latencies.append(elapsed)
                 call_counts.append(len(calls))
             except Exception as error:
+                elapsed = time.perf_counter() - started
                 results.append({
                     "intent_id": item["id"], "passed": False, "status": "failed",
                     "error": f"{type(error).__name__}: {str(error)[:240]}",
                     "tool_calls": [], "usage": "unavailable",
+                    "latency_seconds": round(elapsed, 3),
                 })
+                latencies.append(elapsed)
+                call_counts.append(0)
     return results, latencies, call_counts
 
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, Clock3 } from 'lucide-react'
-import { acknowledgeOrder, approveOrder, getCart, getCommerceError, placeOrder, previewOrder } from '../api/commerceApi'
+import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, getCart, getCommerceError, notifyCartChanged, placeOrder, previewOrder } from '../api/commerceApi'
 import { useAuth } from '../hooks/AuthContext'
 
 export default function CheckoutPage() {
@@ -19,8 +19,13 @@ export default function CheckoutPage() {
   useEffect(() => { getCart().then(setCart).catch((e) => setError(getCommerceError(e))).finally(() => setLoading(false)) }, [])
   useEffect(() => {
     const invalidate = () => { setPreview(null); setApproval(null); setBudgetAcknowledged(false); setLargeOrderAcknowledged(false); getCart().then(setCart).catch(() => {}) }
+    const onStorage = (event) => { if (event.key === CART_CHANGE_KEY) invalidate() }
     window.addEventListener('ordexa:cart-changed', invalidate)
-    return () => window.removeEventListener('ordexa:cart-changed', invalidate)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('ordexa:cart-changed', invalidate)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [])
   useEffect(() => {
     if (!preview) return undefined
@@ -65,7 +70,7 @@ export default function CheckoutPage() {
     setBusy(true); setError('')
     try {
       const order = await placeOrder(preview.confirmation_id)
-      window.dispatchEvent(new Event('ordexa:cart-changed'))
+      notifyCartChanged()
       navigate(`/orders/${encodeURIComponent(order.order_id)}`, { state: { placed: true } })
     } catch (e) {
       const message = getCommerceError(e)

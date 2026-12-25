@@ -81,6 +81,25 @@ def test_api_returns_official_records_and_filters():
         assert menu["dishes"] == expected_menu
 
 
+def test_supported_cities_and_no_match_filters_are_explicit_in_commerce():
+    cities = {row["city"] for row in load_restaurants()}
+    assert cities == {"Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"}
+    with TestClient(app) as client:
+        unsupported_city = client.get(
+            "/api/v1/restaurants", params={"city": "West Godavari"}
+        ).json()
+        existing_city = client.get(
+            "/api/v1/restaurants", params={"city": "Hyderabad"}
+        ).json()
+        no_filter_match = client.get(
+            "/api/v1/restaurants",
+            params={"city": "Hyderabad", "cuisine": "not-a-catalog-cuisine"},
+        ).json()
+    assert unsupported_city["total"] == 0
+    assert existing_city["total"] > 0
+    assert no_filter_match["total"] == 0
+
+
 def test_optional_official_dataset_comparison():
     root_value = os.getenv("ORDEXA_OFFICIAL_DATASET_DIR")
     if not root_value:

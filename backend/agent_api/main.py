@@ -216,7 +216,52 @@ def _sse(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
 
 
+def _tool_payload(value):
+    """Normalize MCP/LangChain tool output enough to inspect its status."""
+    if getattr(value, "isError", False) or getattr(value, "is_error", False):
+        return {"status": "error"}
+    content = getattr(value, "content", value)
+    if isinstance(content, dict):
+        return content
+    if isinstance(content, list):
+        text_parts = []
+        for part in content:
+            text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+            if isinstance(text, str):
+                text_parts.append(text)
+        content = "\n".join(text_parts)
+    if isinstance(content, str):
+        try:
+            parsed = json.loads(content)
+        except (ValueError, TypeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _tool_failed(value) -> bool:
+    return (
+        getattr(value, "status", None) == "error"
+        or getattr(value, "isError", False)
+        or getattr(value, "is_error", False)
+        or (_tool_payload(value) or {}).get("status") == "error"
+    )
+
+
+def _tool_content(value):
+    content = getattr(value, "content", value)
+    if isinstance(content, list):
+        text_parts = []
+        for part in content:
+            text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+            if isinstance(text, str):
+                text_parts.append(text)
+        return "\n".join(text_parts)
+    return content
+
+
 def _safe_commerce_validation(content) -> str | None:
+    content = _tool_content(content)
     text = content if isinstance(content, str) else str(content)
     known_messages = (
         "This dish does not match your dietary preference.",
@@ -239,10 +284,11 @@ def _safe_commerce_validation(content) -> str | None:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5173",
-    ],
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
@@ -339,7 +385,7 @@ async def chat(
             message
             for message in result["messages"]
             if getattr(message, "type", None) == "tool"
-            and getattr(message, "status", None) == "error"
+            and _tool_failed(message)
         ]
         if tool_errors:
             tool_names = sorted({message.name for message in tool_errors})
@@ -534,10 +580,7 @@ async def chat_stream(
                         })
                     elif kind == "on_tool_end":
                         output = data.get("output")
-                        failed = (
-                            getattr(output, "status", None) == "error"
-                            or isinstance(output, dict) and output.get("status") == "error"
-                        )
+                        failed = _tool_failed(output)
                         if failed:
                             tool_failed = True
                         yield _sse("tool_result", {

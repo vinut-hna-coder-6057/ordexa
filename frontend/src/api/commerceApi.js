@@ -1,12 +1,31 @@
 import axios from 'axios'
 
 const TOKEN_KEY = 'ordexa.accessToken.v1'
+export const CART_CHANGE_KEY = 'ordexa.cart.changedAt.v1'
+export const PROFILE_CHANGE_KEY = 'ordexa.profile.changedAt.v1'
 
 export const commerceApi = axios.create({
   baseURL: (import.meta.env?.VITE_COMMERCE_API_URL || 'http://127.0.0.1:8002').replace(/\/$/, ''),
   timeout: 15000,
   headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
 })
+
+export function notifyCartChanged() {
+  try {
+    localStorage.setItem(CART_CHANGE_KEY, `${Date.now()}-${Math.random()}`)
+  } catch {
+    // The in-tab event still refreshes the current view when storage is blocked.
+  }
+  window.dispatchEvent(new Event('ordexa:cart-changed'))
+}
+
+export function notifyProfileChanged() {
+  try {
+    localStorage.setItem(PROFILE_CHANGE_KEY, `${Date.now()}-${Math.random()}`)
+  } catch {
+    // The current tab already has the updated profile response.
+  }
+}
 
 commerceApi.interceptors.request.use((config) => {
   const token = localStorage.getItem(TOKEN_KEY)

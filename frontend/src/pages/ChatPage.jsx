@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Menu, Sparkles } from 'lucide-react'
 import { checkHealth, getApiError, streamMessage } from '../api/agentApi'
+import { notifyCartChanged } from '../api/commerceApi'
 import ChatInput from '../components/ChatInput'
 import ChatMessage from '../components/ChatMessage'
 import LoadingIndicator from '../components/LoadingIndicator'
@@ -63,7 +64,7 @@ export default function ChatPage({ conversation, createConversation, appendMessa
             if (index < 0) collectedTraces = [...collectedTraces, event]
             else { collectedTraces = [...collectedTraces]; collectedTraces[index] = { ...collectedTraces[index], ...event } }
             setToolTraces(collectedTraces)
-            if (event.status === 'completed' && ['add_to_cart', 'remove_from_cart', 'view_cart'].includes(event.name)) window.dispatchEvent(new Event('ordexa:cart-changed'))
+            if (event.status === 'completed' && ['add_to_cart', 'remove_from_cart'].includes(event.name)) notifyCartChanged()
           }
         },
       })

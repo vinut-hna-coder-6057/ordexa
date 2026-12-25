@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react'
-import { clearCart, getCart, getCommerceError, removeCartItem, updateCartQuantity } from '../api/commerceApi'
+import { CART_CHANGE_KEY, clearCart, getCart, getCommerceError, notifyCartChanged, removeCartItem, updateCartQuantity } from '../api/commerceApi'
 
 export default function CartPanel() {
   const [cart, setCart] = useState(null)
@@ -10,22 +10,35 @@ export default function CartPanel() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
+  const refreshSequence = useRef(0)
   const refresh = useCallback(async () => {
-    try { setCart(await getCart()); setError('') }
-    catch (requestError) { setError(getCommerceError(requestError)) }
-    finally { setLoading(false) }
+    const sequence = ++refreshSequence.current
+    try {
+      const latestCart = await getCart()
+      if (sequence === refreshSequence.current) { setCart(latestCart); setError('') }
+    } catch (requestError) {
+      if (sequence === refreshSequence.current) setError(getCommerceError(requestError))
+    } finally {
+      if (sequence === refreshSequence.current) setLoading(false)
+    }
   }, [])
   useEffect(() => {
     refresh()
     const onChanged = () => refresh()
+    const onStorage = (event) => { if (event.key === CART_CHANGE_KEY) refresh() }
     window.addEventListener('ordexa:cart-changed', onChanged)
     window.addEventListener('focus', onChanged)
-    return () => { window.removeEventListener('ordexa:cart-changed', onChanged); window.removeEventListener('focus', onChanged) }
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('ordexa:cart-changed', onChanged)
+      window.removeEventListener('focus', onChanged)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [refresh])
 
   async function mutate(action, message) {
     setBusy(true); setError(''); setNotice('')
-    try { setCart(await action()); setNotice(message); window.dispatchEvent(new Event('ordexa:cart-changed')) }
+    try { setCart(await action()); setNotice(message); notifyCartChanged() }
     catch (requestError) { setError(getCommerceError(requestError)) }
     finally { setBusy(false) }
   }

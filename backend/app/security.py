@@ -5,6 +5,11 @@ from uuid import uuid4
 
 import jwt
 
+from app.config import load_environment
+
+
+load_environment()
+
 
 ALGORITHM = "HS256"
 ISSUER = "ordexa"

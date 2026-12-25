@@ -3,6 +3,7 @@ import os
 import logging
 import sys
 import json
+import math
 from contextvars import ContextVar
 from pathlib import Path
 import httpx
@@ -160,6 +161,19 @@ async def add_to_cart(
         raise ValueError("Quantity must be between 1 and 20")
 
     async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
+        before_response = await client.get(f"{API_BASE_URL}/api/v1/cart")
+        before_response.raise_for_status()
+        before = before_response.json()
+        if not _is_complete_cart(before):
+            return {
+                "status": "error",
+                "error": "The current Commerce cart could not be verified; no item was added.",
+            }
+        before_item = next(
+            (item for item in before["items"] if item["dish_id"] == dish_id),
+            None,
+        )
+        previous_quantity = before_item["quantity"] if before_item else 0
         response = await client.post(
             f"{API_BASE_URL}/api/v1/cart/items",
             json={
@@ -172,7 +186,43 @@ async def add_to_cart(
     if error_result is not None:
         return error_result
 
-    return response.json()
+    updated_cart = response.json()
+    if not _is_complete_cart(updated_cart):
+        return {
+            "status": "error",
+            "error": "Commerce returned incomplete cart data; the add could not be verified.",
+        }
+    added_item = next(
+        (item for item in updated_cart["items"] if item["dish_id"] == dish_id),
+        None,
+    )
+    if added_item is None or added_item["quantity"] < previous_quantity + quantity:
+        return {
+            "status": "error",
+            "error": "Commerce did not confirm the requested dish and quantity in the cart.",
+        }
+    return updated_cart
+
+
+def _is_complete_cart(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    items = value.get("items")
+    item_count = value.get("item_count")
+    total = value.get("total")
+    if not isinstance(items, list) or not isinstance(item_count, int) or isinstance(item_count, bool):
+        return False
+    if not isinstance(total, (int, float)) or isinstance(total, bool) or not math.isfinite(total) or total < 0:
+        return False
+    quantities = [
+        item.get("quantity")
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("quantity"), int)
+        and not isinstance(item.get("quantity"), bool)
+        and item.get("quantity") > 0
+    ]
+    return len(quantities) == len(items) and sum(quantities) == item_count
 
 @mcp.tool()
 async def view_cart() -> dict:

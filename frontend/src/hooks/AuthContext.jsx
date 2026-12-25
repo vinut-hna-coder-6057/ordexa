@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { commerceApi, TOKEN_KEY } from '../api/commerceApi'
+import { commerceApi, notifyProfileChanged, PROFILE_CHANGE_KEY, TOKEN_KEY } from '../api/commerceApi'
 
 const AuthContext = createContext(null)
 
@@ -14,6 +14,22 @@ export function AuthProvider({ children }) {
     setUser(null)
     setLoading(false)
   }
+
+  useEffect(() => {
+    function onStorage(event) {
+      if (event.key === TOKEN_KEY) {
+        setToken(event.newValue)
+        setUser(null)
+        setLoading(Boolean(event.newValue))
+      } else if (event.key === PROFILE_CHANGE_KEY && localStorage.getItem(TOKEN_KEY)) {
+        commerceApi.get('/api/v1/users/me')
+          .then(({ data }) => setUser(data))
+          .catch(() => {})
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   useEffect(() => {
     if (!token) return undefined
@@ -52,6 +68,7 @@ export function AuthProvider({ children }) {
     updateProfile: async (payload) => {
       const { data } = await commerceApi.patch('/api/v1/users/me', payload)
       setUser(data)
+      notifyProfileChanged()
       return data
     },
     logout,

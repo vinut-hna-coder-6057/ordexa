@@ -191,8 +191,15 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             assert "conflicts with an allergy" in blocked["error"]
             added = _payload(await tools["add_to_cart"].ainvoke({"dish_id": "D0001", "quantity": 2}))
             assert added["item_count"] == 2
+            assert added["items"] == [
+                item for item in added["items"]
+                if item["dish_id"] == "D0001" and item["quantity"] == 2
+            ]
+            assert added["total"] == added["items"][0]["subtotal"]
             cart = _payload(await tools["view_cart"].ainvoke({}))
             assert cart["item_count"] == 2
+            assert cart["items"] == added["items"]
+            assert cart["total"] == added["total"]
             removed = _payload(await tools["remove_from_cart"].ainvoke({"dish_id": "D0001", "quantity": 1}))
             assert removed["item_count"] == 1
             preview_payload = _payload(await tools["preview_order"].ainvoke(

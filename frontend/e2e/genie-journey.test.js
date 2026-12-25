@@ -38,6 +38,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     orderId: 'ORD-E2E-001',
     commerceCalls: [],
     streamCalls: 0,
+    profileReads: 0,
   }
   const user = {
     id: 'user-e2e-local',
@@ -136,7 +137,14 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
       })
       const emit = (type, data) => response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
 
-      if (/track/i.test(body.message)) {
+      if (/blocked dish/i.test(body.message)) {
+        emit('tool_start', { name: 'add_to_cart', summary: 'Adding requested dish' })
+        await wait(50)
+        emit('tool_result', { name: 'add_to_cart', status: 'failed', summary: 'Commerce rejected this dish' })
+        emit('error', { message: 'A Commerce operation failed. Please retry.' })
+        response.end()
+        return
+      } else if (/track/i.test(body.message)) {
         emit('tool_start', { name: 'track_order', summary: 'Checking the latest order status' })
         await wait(80)
         emit('tool_result', { name: 'track_order', status: 'completed', summary: `Order ${state.orderId}: ${state.orderStatus}` })
@@ -204,7 +212,9 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     page.on('pageerror', (error) => pageErrors.push(error.message))
     page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
 
-    await page.route('http://127.0.0.1:8002/**', async (route) => {
+    // All pages in this browser context (including cross-tab checks) must use
+    // the deterministic Commerce mock; page.route only covers the first tab.
+    await context.route('http://127.0.0.1:8002/**', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
       const method = request.method()
@@ -217,6 +227,10 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
       if (method === 'POST' && path === '/api/v1/auth/login') {
         await respond(route, { access_token: 'e2e-only-token', user })
       } else if (method === 'GET' && path === '/api/v1/users/me') {
+        state.profileReads += 1
+        await respond(route, user)
+      } else if (method === 'PATCH' && path === '/api/v1/users/me') {
+        Object.assign(user, request.postDataJSON())
         await respond(route, user)
       } else if (method === 'GET' && path === '/api/v1/cart') {
         await respond(route, cartData())
@@ -282,6 +296,11 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
         await respond(route, { detail: 'Unexpected Commerce request in browser test' }, 404)
       }
     })
+    await context.route('https://fonts.googleapis.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/css',
+      body: '',
+    }))
 
     await page.goto(`http://127.0.0.1:${address.port}/login`)
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor()
@@ -300,8 +319,28 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     await page.locator('.cart-item').getByText('Mysore Masala Dosa').waitFor()
     assert.equal((await page.locator('.cart-item-actions span').textContent()).trim(), '1')
 
-    await page.getByRole('button', { name: 'Increase Mysore Masala Dosa' }).click()
+    const secondTab = await context.newPage()
+    const sharedAuthToken = await page.evaluate(() => localStorage.getItem('ordexa.accessToken.v1'))
+    assert.ok(sharedAuthToken, 'the first tab should have a test login token')
+    await secondTab.addInitScript((token) => localStorage.setItem('ordexa.accessToken.v1', token), sharedAuthToken)
+    // Seed this isolated test tab with the same synthetic account token, then
+    // exercise cross-tab cart and profile synchronization in the shared origin.
+    await secondTab.goto(`http://127.0.0.1:${address.port}/`)
+    await secondTab.locator('.app-shell').waitFor()
+    await secondTab.locator('.cart-item').getByText('Mysore Masala Dosa').waitFor()
+    await secondTab.getByRole('button', { name: 'Increase Mysore Masala Dosa' }).click()
     await page.waitForFunction(() => document.querySelector('.cart-item-actions span')?.textContent?.trim() === '2')
+    const profileReadsBeforeUpdate = state.profileReads
+    await secondTab.goto(`http://127.0.0.1:${address.port}/profile`)
+    await secondTab.getByRole('heading', { name: 'Profile and preferences' }).waitFor()
+    await secondTab.getByLabel('Dietary preference').selectOption('nonveg')
+    await secondTab.getByRole('button', { name: 'Save changes' }).click()
+    await secondTab.getByText('Your profile was updated.').waitFor()
+    for (let attempt = 0; attempt < 20 && state.profileReads <= profileReadsBeforeUpdate; attempt += 1) {
+      await page.waitForTimeout(50)
+    }
+    assert.ok(state.profileReads > profileReadsBeforeUpdate)
+    await secondTab.close()
     await page.getByRole('link', { name: 'Preview and checkout' }).first().click()
     await page.getByRole('heading', { name: 'Order preview' }).waitFor()
     await page.getByRole('button', { name: 'Create order preview' }).click()
@@ -319,6 +358,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     await page.getByRole('button', { name: 'Budget overage acknowledged' }).waitFor()
     await page.getByRole('button', { name: 'Place approved order' }).click()
     await page.getByRole('heading', { name: 'ORD-E2E-001' }).waitFor()
+    await page.locator('.cart-empty').waitFor()
     await page.locator('.status-badge.status-placed').waitFor()
     await page.getByRole('button', { name: 'Refresh order status' }).click()
     await page.getByRole('button', { name: 'Cancel order' }).waitFor()
@@ -335,12 +375,17 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     await page.getByText('Checking order status').waitFor()
     await page.getByText('Your order ORD-E2E-001 is cancelled.', { exact: false }).waitFor()
 
+    await composer.fill('Add a blocked dish to my cart')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await page.getByRole('alert').getByText('A Commerce operation failed. Please retry.').waitFor()
+    assert.equal(await page.locator('.cart-item').count(), 0)
+
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/preview'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/approval'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/acknowledgement'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/ORD-E2E-001/cancel'))
-    assert.equal(state.streamCalls, 2)
+    assert.equal(state.streamCalls, 3)
     assert.deepEqual(pageErrors, [])
     assert.deepEqual(consoleErrors, [])
     const screenshotPath = join(screenshotDir, 'genie-journey-final.png')

@@ -55,3 +55,37 @@ def test_grader_checks_real_tool_order_and_marks_unobserved_rules_unknown():
     assert result["checks"]["confirm_before_order"] is False
     assert result["checks"]["diet_ok"] is None
     assert result["passed"] is False
+
+
+def test_max_total_uses_latest_authoritative_cart_not_earliest_low_value():
+    intent = {
+        "id": 7,
+        "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+        "text": "add items under 500",
+        "expect": {"max_total": 500},
+    }
+    result = grade_observable(intent, "Added the requested items.", [
+        {"name": "add_to_cart", "result": {"total": 250}},
+        {"name": "view_cart", "result": {"total": 750}},
+    ])
+    assert result["checks"]["max_total"] is False
+    assert result["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda value: value.update(id=True),
+        lambda value: value.update(text=" "),
+        lambda value: value["expect"].update(unknown_check=True),
+        lambda value: value["expect"].update(max_total="low"),
+    ],
+    ids=["boolean-id", "empty-text", "unknown-expectation", "wrong-max-total-type"],
+)
+def test_runner_rejects_invalid_intent_fields(tmp_path, mutation):
+    path = _sample_intents(tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    mutation(payload[0])
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_intents(path)
