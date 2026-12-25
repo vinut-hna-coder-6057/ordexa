@@ -3,11 +3,17 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from app.evaluation.storage import evaluation_mode_enabled, resolve_database_url
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'data' / 'ordexa_commerce.sqlite3').as_posix()}"
-DATABASE_URL = os.getenv("ORDEXA_DATABASE_URL", DEFAULT_DATABASE_URL)
+EVALUATION_MODE = evaluation_mode_enabled()
+DATABASE_URL = resolve_database_url(
+    os.getenv("ORDEXA_DATABASE_URL"),
+    DEFAULT_DATABASE_URL,
+    evaluation_mode=EVALUATION_MODE,
+)
 
 engine_options = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite"):

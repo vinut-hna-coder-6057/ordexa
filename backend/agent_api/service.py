@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from app.config import load_environment
+from app.evaluation.storage import evaluation_mode_enabled, validate_evaluation_api_base_url
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain.agents import create_agent
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -96,6 +97,13 @@ Rules:
     could not be verified and do not claim success.
 6b. Do not repeat the same refusal without adding useful information. State
     the saved restriction briefly and offer a compliant next step.
+6c. Before changing an existing cart, inspect the authoritative cart. If a
+    change request does not identify one item, ask which item and do not call a
+    mutation tool. If duplicate cart entries have the same dish name, ask which
+    restaurant/variant instead of choosing an ID. If the item is identified but
+    a quantity change has no target quantity or amount, ask what quantity the
+    customer wants. Use only the matched cart dish_id and report the returned
+    cart state after the change.
 7. Before placing an order, preview it and obtain explicit
    customer confirmation.
 8. Use the exact confirmation ID returned by preview_order.
@@ -114,16 +122,42 @@ Rules:
      when Commerce reports status=delivered; preparing and out_for_delivery
      are not delivered.
 11. Preserve relevant conversation context between messages.
-12. When preview_order reports eta_available=false, state that no ETA is
-    available and ask the customer for destination coordinates; never infer
-    coordinates or travel time from a free-text address.
+12. When preview_order reports eta_available=false, explain the returned reason.
+    Do not block an otherwise valid preview or checkout because an ETA is
+    unavailable. If the customer wants an estimate, invite them to provide both
+    destination coordinates; never infer coordinates or travel time from a
+    free-text address.
 13. When an ETA is available, call it an estimate and report the preparation,
     travel, and total ETA values returned by preview_order without changing them.
     It is a planning estimate, not live navigation or a guaranteed arrival time.
+14. Before preview_order, require a complete delivery address with street or
+    locality details. A city name by itself is not a complete address: ask for
+    the missing details and do not call preview_order or modify the cart while
+    clarifying. Do not geocode, infer, or substitute coordinates. Pass
+    coordinates only when the customer explicitly provided both. Missing or
+    invalid coordinates mean ETA unavailable, not a reason to invent an ETA;
+    a valid address and cart may still be previewed. If a preview fails, state
+    that it was not created and allow a fresh retry. Do not issue another
+    identical preview during clarification.
+15. Treat dish allergen metadata precisely. A non-empty allergens array lists
+    catalog-declared allergens. An explicitly empty array means the catalog
+    declares no known allergens for that dish; it does not guarantee the dish
+    is allergen-free or safe from cross-contact. Missing, null, or malformed
+    allergen metadata is unknown: never call it safe, peanut-free, or free of
+    any allergen. For a user with allergen restrictions, rely on Commerce's
+    fail-closed enforcement. Do not invent allergens or override a Commerce
+    rejection. Use the same wording when recommending, describing a menu dish,
+    confirming a cart addition, or discussing a preview.
 """
 
 
 async def build_agent(checkpointer, access_token=None, profile=None):
+
+    configured_api_base = os.getenv("ORDEXA_API_BASE_URL")
+    if evaluation_mode_enabled():
+        commerce_api_base = validate_evaluation_api_base_url(configured_api_base)
+    else:
+        commerce_api_base = configured_api_base or "http://127.0.0.1:8002"
 
     # 1. Initialize Gemini
     try:
@@ -141,10 +175,7 @@ async def build_agent(checkpointer, access_token=None, profile=None):
 
     # 2. Connect to the MCP server
     mcp_env = {
-        "ORDEXA_API_BASE_URL": os.getenv(
-            "ORDEXA_API_BASE_URL",
-            "http://127.0.0.1:8002",
-        )
+        "ORDEXA_API_BASE_URL": commerce_api_base,
     }
     jwt_secret = os.getenv("ORDEXA_JWT_SECRET")
     if jwt_secret:
@@ -215,13 +246,17 @@ async def build_agent(checkpointer, access_token=None, profile=None):
 def _profile_prompt(profile):
     if not profile:
         return SYSTEM_PROMPT
-    allergens = ", ".join(profile.get("allergens", [])) or "none listed"
+    allergens = ", ".join(profile.get("allergens", [])) or "none recorded in this profile"
     return (
         f"{SYSTEM_PROMPT}\n\nAuthenticated customer preferences:\n"
         f"Diet: {profile.get('dietary_preference', 'unspecified')}\n"
         f"City: {profile.get('city') or 'unspecified'}\n"
         f"Allergens: {allergens}\n"
         f"Default order budget: {profile.get('default_order_budget', 'unspecified')}\n"
-        "Use these preferences when recommending food. Never claim a dish is safe "
-        "for an allergen unless returned menu data confirms it."
+        "These allergen values are the customer's profile restrictions to avoid. "
+        "A dish's non-empty allergens array contains catalog-declared allergens. "
+        "An explicitly empty array means no known allergens are declared in the "
+        "catalog, not an allergen-free or cross-contact guarantee. Missing, null, "
+        "or malformed dish allergen data is unknown. Never describe such a dish "
+        "as safe, allergen-free, or peanut-free. Commerce enforcement is authoritative."
     )

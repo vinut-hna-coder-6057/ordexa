@@ -230,10 +230,10 @@ def test_streaming_chat_emits_real_text_and_sanitized_tool_events(monkeypatch, t
     class StreamingAgent:
         async def astream_events(self, *args, **kwargs):
             observed.update(kwargs)
-            yield {"event": "on_tool_start", "name": "search_restaurants", "data": {
+            yield {"event": "on_tool_start", "run_id": "trace-a", "name": "search_restaurants", "data": {
                 "input": {"city": "Pune", "private": "must-not-be-shown"},
             }}
-            yield {"event": "on_tool_end", "name": "search_restaurants", "data": {
+            yield {"event": "on_tool_end", "run_id": "trace-a", "name": "search_restaurants", "data": {
                 "output": {"count": 3, "restaurants": []},
             }}
             yield {"event": "on_chat_model_stream", "name": "model", "data": {
@@ -254,6 +254,7 @@ def test_streaming_chat_emits_real_text_and_sanitized_tool_events(monkeypatch, t
     assert response.headers["content-type"].startswith("text/event-stream")
     assert "event: tool_start" in response.text
     assert '"summary": "city: Pune"' in response.text
+    assert '"call_id": "trace-a"' in response.text
     assert "must-not-be-shown" not in response.text
     assert '"status": "completed"' in response.text
     assert '"text": "Found three places."' in response.text
@@ -294,6 +295,35 @@ def test_agent_factory_defaults_mcp_to_commerce_port_8002(monkeypatch):
     assert captured["ordexa"]["env"]["ORDEXA_API_BASE_URL"] == "http://127.0.0.1:8002"
     assert captured["ordexa"]["env"]["ORDEXA_ACCESS_TOKEN"] == "active-request-token"
     assert len(captured["ordexa"]["env"]["ORDEXA_JWT_SECRET"]) >= 32
+
+
+def test_agent_factory_routes_evaluation_mcp_to_isolated_commerce(monkeypatch):
+    from agent_api import service
+
+    captured = {}
+    monkeypatch.setenv("ORDEXA_EVALUATION_MODE", "true")
+    monkeypatch.setenv("ORDEXA_API_BASE_URL", "http://127.0.0.1:8102")
+    monkeypatch.setattr(service, "ChatGoogleGenerativeAI", lambda **kwargs: CountingModel())
+
+    class CaptureClient:
+        def __init__(self, servers):
+            captured.update(servers)
+
+        async def get_tools(self):
+            raise RuntimeError("Stop after capturing MCP configuration")
+
+    monkeypatch.setattr(service, "MultiServerMCPClient", CaptureClient)
+
+    async def build_and_capture():
+        async with AsyncSqliteSaver.from_conn_string(":memory:") as checkpointer:
+            await checkpointer.setup()
+            try:
+                await service.build_agent(checkpointer)
+            except service.MCPConnectionError:
+                pass
+
+    asyncio.run(build_and_capture())
+    assert captured["ordexa"]["env"]["ORDEXA_API_BASE_URL"] == "http://127.0.0.1:8102"
 
 
 def test_agent_system_prompt_requires_unavailable_eta_clarification():

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Menu, Sparkles } from 'lucide-react'
 import { checkHealth, getApiError, streamMessage } from '../api/agentApi'
 import { notifyCartChanged } from '../api/commerceApi'
+import { markRunningTracesFailed, mergeToolTrace } from '../api/toolTrace'
 import ChatInput from '../components/ChatInput'
 import ChatMessage from '../components/ChatMessage'
 import LoadingIndicator from '../components/LoadingIndicator'
@@ -56,13 +57,11 @@ export default function ChatPage({ conversation, createConversation, appendMessa
         onEvent(event) {
           if (event.type === 'text') { partialReply += event.text; setStreamedReply(partialReply) }
           if (event.type === 'tool_start') {
-            collectedTraces = [...collectedTraces, { ...event, status: 'running' }]
+            collectedTraces = mergeToolTrace(collectedTraces, event)
             setToolTraces(collectedTraces)
           }
           if (event.type === 'tool_result') {
-            const index = [...collectedTraces].map((item) => item.name).lastIndexOf(event.name)
-            if (index < 0) collectedTraces = [...collectedTraces, event]
-            else { collectedTraces = [...collectedTraces]; collectedTraces[index] = { ...collectedTraces[index], ...event } }
+            collectedTraces = mergeToolTrace(collectedTraces, event)
             setToolTraces(collectedTraces)
             if (event.status === 'completed' && ['add_to_cart', 'remove_from_cart'].includes(event.name)) notifyCartChanged()
           }
@@ -72,6 +71,8 @@ export default function ChatPage({ conversation, createConversation, appendMessa
       setToolTraces([])
     } catch (requestError) {
       setError(requestError.message || getApiError(requestError))
+      collectedTraces = markRunningTracesFailed(collectedTraces)
+      setToolTraces(collectedTraces)
       if (partialReply || collectedTraces.length) appendMessage(id, { role: 'assistant', content: partialReply ? `${partialReply}\n\n(Response interrupted.)` : 'The response was interrupted before a reply was available.', tool_calls: collectedTraces, createdAt: new Date().toISOString(), interrupted: true })
     } finally { setLoading(false); setStreamedReply('') }
   }
@@ -86,5 +87,5 @@ export default function ChatPage({ conversation, createConversation, appendMessa
 }
 
 function TraceList({ traces, live = false }) {
-  return <div className="tool-traces" aria-live={live ? 'polite' : undefined}><div className="tool-traces-title">Genie activity</div>{traces.map((trace, index) => <div className={`tool-trace trace-${trace.status}`} key={`${trace.name}-${index}`}><span className="trace-dot"/><div><strong>{traceLabel(trace.name)}</strong>{trace.summary && <small>{trace.summary}</small>}</div><span className="trace-status">{trace.status === 'running' ? 'Working' : trace.status === 'failed' ? 'Could not complete' : 'Done'}</span></div>)}</div>
+  return <div className="tool-traces" aria-live={live ? 'polite' : undefined}><div className="tool-traces-title">Genie activity</div>{traces.map((trace, index) => <div className={`tool-trace trace-${trace.status}`} key={trace.call_id || `${trace.name}-${index}`}><span className="trace-dot"/><div><strong>{traceLabel(trace.name)}</strong>{trace.summary && <small>{trace.summary}</small>}</div><span className="trace-status">{trace.status === 'running' ? 'Working' : trace.status === 'failed' ? 'Could not complete' : 'Done'}</span></div>)}</div>
 }

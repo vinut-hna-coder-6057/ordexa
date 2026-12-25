@@ -102,6 +102,73 @@ def test_agent_profile_rules_cover_diet_conflicts_search_context_and_cart_proof(
     assert "near me" in prompt and "never claim precise proximity" in prompt
     assert "price band is only a broad catalogue label" in prompt
     assert "verify the authoritative cart result" in prompt
+    assert "none recorded in this profile" not in prompt
+
+    no_allergen_preferences = " ".join(_profile_prompt({
+        "dietary_preference": "veg",
+        "city": "Hyderabad",
+        "allergens": [],
+        "default_order_budget": "500.00",
+    }).casefold().split())
+    assert "allergens: none recorded in this profile" in no_allergen_preferences
+    assert "not an allergen-free or cross-contact guarantee" in no_allergen_preferences
+
+
+def test_agent_asks_which_cart_item_for_ambiguous_selection():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "if a change request does not identify one item, ask which item" in prompt
+
+
+def test_agent_asks_for_target_quantity_when_change_amount_is_missing():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "no target quantity or amount, ask what quantity" in prompt
+
+
+def test_agent_disambiguates_duplicate_cart_dish_names():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "duplicate cart entries have the same dish name" in prompt
+    assert "ask which restaurant/variant" in prompt
+
+
+def test_agent_uses_cart_dish_id_for_unambiguous_quantity_change():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "use only the matched cart dish_id" in prompt
+    assert "report the returned cart state after the change" in prompt
+
+
+def test_address_and_allergen_prompt_requires_clarification_and_precise_wording():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "a city name by itself is not a complete address" in prompt
+    assert "do not call preview_order or modify the cart while clarifying" in prompt
+    assert "missing or invalid coordinates mean eta unavailable" in prompt
+    assert "explicitly empty array means the catalog declares no known allergens" in prompt
+    assert "does not guarantee the dish is allergen-free or safe from cross-contact" in prompt
+    assert "missing, null, or malformed allergen metadata is unknown" in prompt
+    assert "never call it safe, peanut-free" in prompt
+
+
+def test_incomplete_city_address_is_a_clarification_not_a_tool_failure_summary():
+    summary = _safe_tool_summary(
+        "preview_order",
+        {
+            "status": "needs_clarification",
+            "code": "delivery_address_incomplete",
+            "message": "untrusted details are not shown",
+        },
+    )
+    assert "street or locality" in summary
+    assert "city name alone" in summary
+    assert "untrusted details" not in summary
+
+
+def test_activity_summary_does_not_expose_destination_coordinates():
+    summary = _safe_tool_summary(
+        "preview_order",
+        {"delivery_latitude": 12.9716, "delivery_longitude": 77.5946},
+        arguments=True,
+    )
+    assert summary == "Request sent"
+    assert "12.9716" not in summary and "77.5946" not in summary
 
 
 def test_agent_requests_profile_change_confirmation_without_mutating_saved_profile():

@@ -343,6 +343,29 @@ def _commerce_error_result(response: httpx.Response) -> dict | None:
     response.raise_for_status()
     return {"status": "error", "error": f"Commerce API returned HTTP {response.status_code}"}
 
+
+_CITY_ONLY_ADDRESSES = {
+    "bengaluru", "bangalore", "mumbai", "delhi", "new delhi",
+    "hyderabad", "chennai", "pune",
+}
+
+
+def _normalized_address(value: str) -> str:
+    return " ".join("".join(char.casefold() if char.isalnum() else " " for char in value).split())
+
+
+def _valid_coordinates(latitude, longitude) -> bool:
+    return (
+        isinstance(latitude, (int, float))
+        and not isinstance(latitude, bool)
+        and isinstance(longitude, (int, float))
+        and not isinstance(longitude, bool)
+        and math.isfinite(latitude)
+        and math.isfinite(longitude)
+        and -90 <= latitude <= 90
+        and -180 <= longitude <= 180
+    )
+
 @mcp.tool()
 async def preview_order(
     delivery_address: str,
@@ -354,14 +377,32 @@ async def preview_order(
     and confirmation details, before placing it.
     """
 
-    if not delivery_address.strip():
-        raise ValueError("Delivery address cannot be empty")
+    address = delivery_address.strip() if isinstance(delivery_address, str) else ""
+    normalized_address = _normalized_address(address)
+    if len(address) < 5 or normalized_address.removesuffix(" india") in _CITY_ONLY_ADDRESSES:
+        return {
+            "status": "needs_clarification",
+            "code": "delivery_address_incomplete",
+            "message": (
+                "Please provide the street or locality and any house/building details. "
+                "A city name alone is not enough to create an order preview."
+            ),
+        }
+
+    coordinate_warning = (delivery_latitude is not None or delivery_longitude is not None) and not _valid_coordinates(
+        delivery_latitude, delivery_longitude
+    )
+    if coordinate_warning:
+        # Keep the preview possible, but make the missing ETA explicit. Never
+        # repair invalid coordinates or infer replacement values.
+        delivery_latitude = None
+        delivery_longitude = None
 
     async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/orders/preview",
             json={
-                "delivery_address": delivery_address,
+                "delivery_address": address,
                 "delivery_latitude": delivery_latitude,
                 "delivery_longitude": delivery_longitude,
             }
@@ -371,7 +412,16 @@ async def preview_order(
     if error_result is not None:
         return error_result
 
-    return response.json()
+    result = response.json()
+    if coordinate_warning and isinstance(result, dict):
+        result["eta_available"] = False
+        result["travel_minutes"] = None
+        result["eta_minutes"] = None
+        result["distance_km"] = None
+        result["eta_unavailable_reason"] = (
+            "The supplied destination coordinates were invalid or incomplete; no ETA was calculated."
+        )
+    return result
 
 @mcp.tool()
 async def place_order(

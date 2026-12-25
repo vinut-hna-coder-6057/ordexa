@@ -1,55 +1,159 @@
-# Ordexa architecture
+# Ordexa --- Architecture and Request Flow
 
-## Request paths
+## 1. High-level architecture
 
-```text
-                         ┌─────────────┐
-                         │ React client│
-                         └──────┬──────┘
-                     direct API│        │chat stream
-                               v        v
-                      ┌────────────┐  ┌─────────────────┐
-                      │ Commerce API│  │ Agent API       │
-                      │ FastAPI     │  │ FastAPI/LangGraph│
-                      └──────┬─────┘  └────────┬────────┘
-                             │                  │ MCP client
-                             │                  v
-                             │          ┌─────────────────┐
-                             └─────────>│ MCP server      │
-                                        │ stdio or HTTP   │
-                                        └────────┬────────┘
-                                                 │ authenticated HTTP
-                                                 └──────> Commerce API
+``` mermaid
+flowchart TD
+    U[User] --> FE[Genie Web Frontend]
+    FE --> API[Agent API - FastAPI]
+    API --> AG[Gemini-powered Agent]
+    AG --> OR[Agent Orchestration]
+    OR --> MC[MCP Client]
+    MC --> MT[Typed MCP Tools]
+    MT --> CO[Twiggy Commerce API]
+    CO --> US[User and Profile Services]
+    CO --> RS[Restaurant and Menu Catalogue]
+    CO --> CA[Cart Services]
+    CO --> OD[Order and Confirmation Services]
+    CO --> TR[Tracking and Cancellation]
+    CO --> DB[(Database)]
+    CO --> MT
+    MT --> MC
+    MC --> AG
+    AG --> API
+    API --> FE
 ```
 
-The frontend talks directly to Commerce for authentication, profile, cart, checkout and order tracking. Chat messages go to the Agent API, which runs LangGraph and calls typed MCP tools. The MCP server forwards user-scoped calls to Commerce with the caller's bearer token. Agent and Commerce share JWT validation configuration; the Agent's checkpoint database is distinct from the Commerce database.
+## 2. Component boundaries
 
-## Components
+### Frontend
 
-- `frontend/`: React and Vite. Stores display-side conversations in browser local storage under user-scoped keys. The API client attaches the signed-in bearer token.
-- `backend/app/`: Commerce FastAPI, SQLAlchemy models, request schemas, authentication, business services, and routers.
-- `backend/agent_api/`: streaming chat endpoint, Agent construction, profile/context handling, and MCP client lifecycle.
-- `backend/mcp_server/`: competition tools and their input schemas. Streamable HTTP is exposed at `/mcp` when `ORDEXA_MCP_TRANSPORT=streamable-http`; stdio is the default.
-- `backend/migrations/`: Alembic history for the Commerce schema.
-- `backend/app/evaluation/runner.py`: official-intent loading, API integration driver, and observable evidence grading.
+The frontend owns presentation and user interaction. It displays the
+conversation, tool activity, cart information, and order-related
+information. It should not be treated as the authority for business
+constraints.
 
-## Data and ownership
+### Agent API
 
-Commerce stores users and profile preferences, catalog restaurants and dishes, carts and cart items, order previews/approval records, and orders. User-owned records are scoped to the authenticated user. Catalog data is shared reference data. Prices and order totals are recalculated by Commerce from the catalog and stored cart quantities; the Agent does not write directly to the database.
+The Agent API receives frontend requests and coordinates the
+conversational workflow. It provides the boundary between the browser
+and the Agent runtime.
 
-SQLite is the local default for Commerce. `ORDEXA_DATABASE_URL` can redirect Commerce and must be set consistently for all processes that need the same records. Agent checkpoint storage is separately configured by the Agent API's checkpoint path and is not the Commerce database. Never point tests or evaluation at a normal application database.
+### Agent and orchestration
 
-## Security and order flow
+The Agent interprets natural-language intent, determines which
+information is missing, asks clarification questions, and selects tools.
+It should report tool outcomes faithfully and must not claim a commerce
+action succeeded when the tool reports failure.
 
-The root `.env` is loaded for local development by a shared backend config module using an absolute repository-root path and `override=False`; operating-system environment variables therefore win. Production can omit `.env` and inject environment values. The same `ORDEXA_JWT_SECRET` validates tokens at Commerce, Agent and MCP boundaries. Secret strength validation remains in `backend/app/security.py`.
+### MCP client and tools
 
-Order placement uses Commerce-generated previews and explicit authenticated approval and acknowledgement records. Placement requires the relevant preview confirmation identifier and is revalidated against current profile/cart/catalog state. Chat text alone cannot create an approval. Dietary and allergen restrictions are checked against dish metadata by Commerce.
+The MCP integration exposes commerce operations through typed tool
+contracts. Tool calls are the controlled interface used by the Agent to
+request commerce actions.
 
-## Design trade-offs and limits
+### Commerce API
 
-- SQLite keeps local setup simple; it is not a claim of production-scale concurrent storage.
-- A browser conversation transcript and LangGraph checkpoints are separate from Commerce records. The authenticated user ID scopes Agent context.
-- MCP provides a typed assistant boundary while Commerce remains the source of truth. This adds a network hop but keeps authorization and business rules in one service.
-- ETA uses server-side distance and speed assumptions when coordinates are available. It is not a live route or traffic estimate.
-- Restaurant price bands are discovery metadata; final affordability uses actual dish/cart totals and known Commerce fees.
-- The official evaluation has not been run with live Gemini integration in this environment. No score or complete intent coverage is asserted.
+Commerce is authoritative for authentication, authorization,
+persistence, and business rules. It validates operations independently
+of the Agent's instructions.
+
+## 3. MCP tool contract
+
+  -----------------------------------------------------------------------
+  Tool                    Input intent            Expected responsibility
+  ----------------------- ----------------------- -----------------------
+  `search_restaurants`    Search criteria         Return matching
+                                                  restaurants
+
+  `get_menu`              Restaurant identifier   Return menu information
+
+  `add_to_cart`           Item and quantity       Validate and add to the
+                                                  user's cart
+
+  `view_cart`             Authenticated user      Return the user's cart
+                          context                 
+
+  `preview_order`         Proposed order details  Validate and create a
+                                                  confirmation reference
+
+  `place_order`           Valid confirmation      Place the approved
+                          reference               order
+
+  `track_order`           Order reference         Return the order's
+                                                  current status
+
+  `cancel_order`          Order reference         Cancel when allowed by
+                                                  the order state
+  -----------------------------------------------------------------------
+
+The authenticated user context must be applied consistently so one user
+cannot access another user's cart or order.
+
+## 4. Order approval sequence
+
+``` mermaid
+sequenceDiagram
+    participant User
+    participant Agent
+    participant MCP
+    participant Commerce
+
+    User->>Agent: Request an order
+    Agent->>MCP: Search/menu/cart tools
+    MCP->>Commerce: Validated commerce requests
+    Commerce-->>MCP: Tool results
+    MCP-->>Agent: Results
+    Agent-->>User: Show cart and ask for approval
+    User->>Agent: Approve preview
+    Agent->>MCP: preview_order
+    MCP->>Commerce: Validate proposed order
+    Commerce-->>MCP: Preview and confirmation reference
+    MCP-->>Agent: Preview result
+    Agent-->>User: Present order preview
+    User->>Agent: Explicitly confirm placement
+    Agent->>MCP: place_order with confirmation
+    MCP->>Commerce: Validate confirmation and place
+    Commerce-->>MCP: Authoritative placement result
+    MCP-->>Agent: Placement result
+    Agent-->>User: Report confirmed outcome
+```
+
+The implementation should preserve the distinction between previewing an
+order and placing it. A preview is not a placed order.
+
+## 5. Constraint enforcement
+
+The Agent may help explain restrictions and ask clarifying questions,
+but Commerce must enforce critical constraints at the point of
+operation. This reduces the risk that prompt injection, model mistakes,
+or misleading conversational context can bypass policy.
+
+Examples include:
+
+-   Authenticated user ownership.
+-   Dietary and allergen validation.
+-   Budget checks and required acknowledgements.
+-   Confirmation validity and expiry.
+-   Order-state rules for tracking and cancellation.
+
+## 6. Evaluation isolation
+
+The official integration evaluation uses dedicated local services and a
+dedicated SQLite database/checkpoint store. The evaluation environment
+uses separate ports from normal development services.
+
+  -----------------------------------------------------------------------------------------------
+  Service                             Evaluation address
+  ----------------------------------- -----------------------------------------------------------
+  Commerce API                        `http://127.0.0.1:8102`
+
+  Agent API                           `http://127.0.0.1:8103`
+
+  Evaluation database                 `backend/data/evaluation/ordexa_eval.sqlite3`
+
+  Evaluation checkpoints              `backend/data/evaluation/ordexa_eval_checkpoints.sqlite3`
+  -----------------------------------------------------------------------------------------------
+
+Do not point evaluation runs at the normal development database. Keep
+secrets outside documentation and source control.

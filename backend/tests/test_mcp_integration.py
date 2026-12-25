@@ -202,12 +202,44 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             assert cart["total"] == added["total"]
             removed = _payload(await tools["remove_from_cart"].ainvoke({"dish_id": "D0001", "quantity": 1}))
             assert removed["item_count"] == 1
+
+            missing_address = _payload(await tools["preview_order"].ainvoke(
+                {"delivery_address": ""}
+            ))
+            short_address = _payload(await tools["preview_order"].ainvoke(
+                {"delivery_address": "12"}
+            ))
+            city_only = _payload(await tools["preview_order"].ainvoke(
+                {"delivery_address": "Hyderabad"}
+            ))
+            repeated_city_only = _payload(await tools["preview_order"].ainvoke(
+                {"delivery_address": "Hyderabad"}
+            ))
+            assert missing_address["status"] == "needs_clarification"
+            assert short_address["status"] == "needs_clarification"
+            assert city_only["status"] == "needs_clarification"
+            assert city_only["code"] == "delivery_address_incomplete"
+            assert repeated_city_only == city_only
+            after_clarification = _payload(await tools["view_cart"].ainvoke({}))
+            assert after_clarification == removed
+
             preview_payload = _payload(await tools["preview_order"].ainvoke(
                 {"delivery_address": "123 Local Test Street, Bengaluru"}
             ))
             assert preview_payload["eta_available"] is False
             assert preview_payload["eta_minutes"] is None
             assert preview_payload["requires_budget_ack"] is False
+            invalid_coordinates = _payload(await tools["preview_order"].ainvoke(
+                {
+                    "delivery_address": "123 Local Test Street, Bengaluru",
+                    "delivery_latitude": 91,
+                    "delivery_longitude": 77,
+                }
+            ))
+            assert invalid_coordinates["eta_available"] is False
+            assert invalid_coordinates["eta_minutes"] is None
+            assert "coordinates were invalid or incomplete" in invalid_coordinates["eta_unavailable_reason"]
+            assert _payload(await tools["view_cart"].ainvoke({})) == removed
 
             unapproved = _payload(await tools["place_order"].ainvoke(
                 {"confirmation_id": preview_payload["confirmation_id"]}

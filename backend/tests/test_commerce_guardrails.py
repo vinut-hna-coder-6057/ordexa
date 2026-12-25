@@ -78,7 +78,7 @@ def test_dietary_policy_enforced_for_veg_eggetarian_nonveg_and_jain(commerce_cli
     assert _add(commerce_client, jain, "D0003").status_code == 200
 
 
-def test_allergen_policy_rejects_peanuts_and_allows_verified_safe_dish(commerce_client, register_user):
+def test_allergen_policy_rejects_peanuts_and_allows_dish_with_no_matching_declared_allergen(commerce_client, register_user):
     headers = _headers(register_user("peanut-profile@example.test", allergens=["Peanut"]))
     blocked = _add(commerce_client, headers, "D0010")
     assert blocked.status_code == 400
@@ -90,13 +90,53 @@ def test_allergen_policy_rejects_peanuts_and_allows_verified_safe_dish(commerce_
     assert _add(commerce_client, tree_nut_headers, "D0003").status_code == 400
 
 
-def test_malformed_dataset_allergen_metadata_fails_closed(commerce_client, register_user, monkeypatch):
+def test_explicitly_empty_catalog_allergen_array_is_distinct_from_unknown_data(
+    commerce_client, register_user, monkeypatch
+):
+    original = cart_service.load_dishes
+    monkeypatch.setattr(
+        cart_service,
+        "load_dishes",
+        lambda: [
+            {**dish, "allergens": []} if dish["id"] == "D0001" else dish
+            for dish in original()
+        ],
+    )
+    headers = _headers(register_user("empty-allergen-array@example.test", allergens=["peanut"]))
+    response = _add(commerce_client, headers, "D0001")
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("invalid_metadata", [None, "peanut", [None], [""]])
+def test_malformed_dataset_allergen_metadata_fails_closed(
+    commerce_client, register_user, monkeypatch, invalid_metadata
+):
     original = cart_service.load_dishes
     monkeypatch.setattr(
         cart_service, "load_dishes",
-        lambda: [{**dish, "allergens": None} if dish["id"] == "D0001" else dish for dish in original()],
+        lambda: [
+            {**dish, "allergens": invalid_metadata} if dish["id"] == "D0001" else dish
+            for dish in original()
+        ],
     )
     headers = _headers(register_user("malformed-allergen@example.test"))
+    response = _add(commerce_client, headers, "D0001")
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "dish_allergen_data_invalid"
+
+
+def test_missing_catalog_allergen_field_fails_closed(commerce_client, register_user, monkeypatch):
+    original = cart_service.load_dishes
+    monkeypatch.setattr(
+        cart_service,
+        "load_dishes",
+        lambda: [
+            {key: value for key, value in dish.items() if key != "allergens"}
+            if dish["id"] == "D0001" else dish
+            for dish in original()
+        ],
+    )
+    headers = _headers(register_user("missing-allergen-field@example.test", allergens=["peanut"]))
     response = _add(commerce_client, headers, "D0001")
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "dish_allergen_data_invalid"

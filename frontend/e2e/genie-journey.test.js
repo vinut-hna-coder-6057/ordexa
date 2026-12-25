@@ -39,6 +39,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     commerceCalls: [],
     streamCalls: 0,
     profileReads: 0,
+    previewFailures: 1,
   }
   const user = {
     id: 'user-e2e-local',
@@ -137,7 +138,17 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
       })
       const emit = (type, data) => response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
 
-      if (/blocked dish/i.test(body.message)) {
+      if (/^interrupt/i.test(body.message)) {
+        emit('tool_start', { call_id: 'interrupted-view', name: 'view_cart', summary: 'Viewing cart' })
+        emit('text', { text: 'I started checking the cart. ' })
+        emit('error', { message: 'The assistant could not complete this response.' })
+        response.end()
+        return
+      } else if (/recover/i.test(body.message)) {
+        emit('tool_start', { call_id: 'recovery-view', name: 'view_cart', summary: 'Viewing cart' })
+        emit('tool_result', { call_id: 'recovery-view', name: 'view_cart', status: 'completed', summary: 'Cart is empty' })
+        emit('text', { text: 'I recovered and confirmed that the cart is empty.' })
+      } else if (/blocked dish/i.test(body.message)) {
         emit('tool_start', { name: 'add_to_cart', summary: 'Adding requested dish' })
         await wait(50)
         emit('tool_result', { name: 'add_to_cart', status: 'failed', summary: 'Commerce rejected this dish' })
@@ -241,6 +252,11 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
         state.quantity = 0
         await respond(route, cartData())
       } else if (method === 'POST' && path === '/api/v1/orders/preview') {
+        if (state.previewFailures > 0) {
+          state.previewFailures -= 1
+          await respond(route, { detail: 'Temporary preview failure; retry is available.' }, 503)
+          return
+        }
         const cart = cartData()
         await respond(route, {
           confirmation_id: state.previewId,
@@ -340,9 +356,30 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
       await page.waitForTimeout(50)
     }
     assert.ok(state.profileReads > profileReadsBeforeUpdate)
+    const profileReadsBeforeAddressUpdate = state.profileReads
+    await secondTab.getByLabel('Delivery address').fill('Bengaluru')
+    await secondTab.getByRole('button', { name: 'Save changes' }).click()
+    await secondTab.getByText('Your profile was updated.').waitFor()
+    for (let attempt = 0; attempt < 20 && state.profileReads <= profileReadsBeforeAddressUpdate; attempt += 1) {
+      await page.waitForTimeout(50)
+    }
+    assert.ok(state.profileReads > profileReadsBeforeAddressUpdate)
     await secondTab.close()
     await page.getByRole('link', { name: 'Preview and checkout' }).first().click()
     await page.getByRole('heading', { name: 'Order preview' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Create order preview' }).isDisabled(), true)
+    await page.getByText(/A city name alone is not a complete delivery address/).waitFor()
+    assert.equal(state.commerceCalls.filter((call) => call === 'POST /api/v1/orders/preview').length, 0)
+    await page.goto(`http://127.0.0.1:${address.port}/profile`)
+    await page.getByRole('heading', { name: 'Profile and preferences' }).waitFor()
+    await page.getByLabel('Delivery address').fill('123 Test Street, Bengaluru')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await page.getByText('Your profile was updated.').waitFor()
+    await page.goto(`http://127.0.0.1:${address.port}/checkout`)
+    await page.getByRole('heading', { name: 'Order preview' }).waitFor()
+    await page.getByRole('button', { name: 'Create order preview' }).click()
+    await page.getByRole('alert').getByText('Temporary preview failure; retry is available.').waitFor()
+    assert.equal(state.commerceCalls.filter((call) => call === 'POST /api/v1/orders/preview').length, 1)
     await page.getByRole('button', { name: 'Create order preview' }).click()
     await page.getByRole('heading', { name: 'Confirm these details' }).waitFor()
     await page.locator('.preview-items').getByText(/Mysore Masala Dosa/).waitFor()
@@ -380,14 +417,26 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     await page.getByRole('alert').getByText('A Commerce operation failed. Please retry.').waitFor()
     assert.equal(await page.locator('.cart-item').count(), 0)
 
+    await composer.fill('Interrupt this response')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await page.getByText('The assistant could not complete this response.').waitFor()
+    await page.getByText('Response interrupted before this action completed.').waitFor()
+    await composer.fill('Recover after the interrupted response')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await page.getByText('I recovered and confirmed that the cart is empty.').waitFor({ timeout: 5000 })
+
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/preview'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/approval'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/acknowledgement'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders'))
     assert.ok(state.commerceCalls.includes('POST /api/v1/orders/ORD-E2E-001/cancel'))
-    assert.equal(state.streamCalls, 3)
+    assert.equal(state.streamCalls, 5)
     assert.deepEqual(pageErrors, [])
-    assert.deepEqual(consoleErrors, [])
+    assert.deepEqual(
+      consoleErrors.filter((message) => !message.includes('503 (Service Unavailable)')),
+      [],
+    )
+    assert.equal(consoleErrors.length, 1, 'the only console error is the controlled preview 503')
     const screenshotPath = join(screenshotDir, 'genie-journey-final.png')
     await page.screenshot({ path: screenshotPath, fullPage: true })
     console.log(`Browser: installed Microsoft Edge via Playwright channel msedge`)
@@ -395,9 +444,11 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     console.log(`Browser errors: ${pageErrors.length} page errors, ${consoleErrors.length} console errors`)
     console.log(`Screenshot: ${screenshotPath}`)
   } catch (error) {
+    console.error('Mock stream request count at failure:', state.streamCalls)
     if (page) {
       try { console.error('Browser URL at failure:', page.url()) } catch {}
       try { console.error('Visible page text at failure:', (await page.locator('body').innerText()).slice(0, 500)) } catch {}
+      try { console.error('Visible page text tail at failure:', (await page.locator('body').innerText()).slice(-1000)) } catch {}
       if (consoleErrors.length) console.error('Browser console errors:', consoleErrors.slice(0, 8))
       if (pageErrors.length) console.error('Browser page errors:', pageErrors.slice(0, 8))
       try { await page.screenshot({ path: join(screenshotDir, 'genie-journey-failure.png'), fullPage: true }) } catch {}

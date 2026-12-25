@@ -1,58 +1,185 @@
-# Ordexa
+# Ordexa --- Twiggy Genie
 
-Ordexa is the India AI Open Round 2 Twiggy Genie project. It connects a React food ordering experience to a FastAPI Agent API, an authenticated MCP server, and a FastAPI Commerce API.
+> **Competition project:** Twiggy Genie --- order food from an AI
+> assistant over MCP\
+> **Status:** Implementation and pre-evaluation verification completed;
+> official 40-intent integration evaluation pending.
+
+Ordexa is a conversational food-ordering application that connects a
+natural-language AI assistant to food-commerce capabilities through the
+Model Context Protocol (MCP). A user can discover restaurants, inspect
+menus, manage a cart, preview an order, explicitly approve placement,
+and track or cancel an order.
+
+## Project goals
+
+-   Make food discovery and ordering accessible through natural
+    language.
+-   Expose commerce operations as typed MCP tools.
+-   Enforce user-specific profile, dietary, allergen, budget, and
+    order-approval rules in the commerce layer.
+-   Keep each user's profile, cart, and orders isolated.
+-   Require an explicit preview and confirmation before placing an
+    order.
 
 ## Architecture
 
-```text
-Browser (React/Vite) ──> Agent API (FastAPI/LangGraph) ──> MCP server ──> Commerce API ──> SQLite
-       └──────────────────────────────────────────────────> Commerce API
+``` text
+User
+ |
+ v
+Genie Web Frontend
+ |
+ v
+Agent API (FastAPI)
+ |
+ v
+Gemini-powered Agent
+ |
+ v
+MCP Client
+ |
+ v
+Twiggy MCP Tools
+ |
+ v
+Twiggy Commerce API
+ |
+ +--> Restaurant and dish catalogue
+ +--> User profile and constraints
+ +--> Cart and order services
+ +--> Order lifecycle simulator
 ```
 
-The browser uses Commerce directly for login, profile, cart, checkout, and order lifecycle operations. Conversational restaurant/menu/cart requests go through the Agent API and MCP tools. Commerce remains authoritative for user ownership, catalog prices, dietary/allergen checks, cart state, previews, approval, and order status. See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and data-model trade-offs.
+The Agent communicates with Commerce through MCP tools. Commerce remains
+the authoritative layer for validating operations and enforcing business
+constraints.
 
-## Local setup
+## Main components
 
-Requirements: Python 3.11 or newer, Node.js 18 or newer, and the repository's Python environments and frontend dependencies.
+### 1. Twiggy Commerce API
 
-1. Create a root `.env` from [.env.example](.env.example), then set a private `ORDEXA_JWT_SECRET` (at least 32 characters with high entropy) and a Gemini API key if conversational AI is needed. The file is ignored by Git. Never put credentials in frontend variables.
-2. The backend services load that root `.env` by an absolute path. Existing operating-system environment values take precedence. Production can provide environment variables without a `.env` file.
-3. Initialize a new local Commerce database only when intended: from `backend/`, run `python -m alembic upgrade head`. This changes the configured database; inspect `ORDEXA_DATABASE_URL` first. The default is `backend/data/ordexa_commerce.sqlite3`.
-4. Run the services in separate PowerShell terminals from the repository root:
+Responsible for authentication, user profiles, restaurant and menu data,
+carts, order previews, order placement, order tracking, and
+cancellation.
 
-```powershell
-backend\.venv-agent\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8002
-backend\.venv-agent\Scripts\python.exe -m uvicorn agent_api.main:app --app-dir backend --host 127.0.0.1 --port 8003
-```
+### 2. Twiggy MCP integration
 
-The MCP server is started by the Agent API. Its default transport is stdio. For a standalone local remote MCP server, use a third terminal:
+Exposes commerce operations as typed tools. The Agent uses these tools
+rather than directly modifying commerce data.
 
-```powershell
-$env:ORDEXA_MCP_TRANSPORT = 'streamable-http'
-backend\.venv-mcp\Scripts\python.exe backend\mcp_server\server.py
-```
+### 3. Genie Agent
 
-The remote endpoint is `http://127.0.0.1:8004/mcp`. It expects a valid Ordexa bearer token. Keep this local unless you separately configure a protected deployment. The required competition tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`; `remove_from_cart` is also available.
+Interprets natural-language requests, asks follow-up questions when
+required, calls the appropriate MCP tools, and communicates the results
+to the user.
 
-From `frontend/`, run `npm run dev`; Vite defaults to `http://localhost:5173`. The frontend API URL settings are `VITE_COMMERCE_API_URL` (default `http://127.0.0.1:8002`) and `VITE_AGENT_API_URL` (default `http://127.0.0.1:8003`). These are URLs only.
+### 4. Web frontend
 
-Register a local test account through the frontend. Do not use personal or production account data for tests. The browser stores conversation display state locally; Agent context and Commerce records have separate server-side storage.
+Provides the chat experience and supporting cart and order views.
 
-## Tests and evaluation
+## MCP tool surface
 
-From `backend/`, run `python -m pytest`. From `frontend/`, run `npm test`, `npm run test:e2e`, and `npm run build`.
+The project implements the following commerce operations:
 
-The official 40-intent dataset is not checked into this repository. Point `ORDEXA_OFFICIAL_DATASET_DIR` to a separately obtained, extracted official dataset to run its integrity checks. The evaluation runner supports mock/reporting mode and genuine Agent integration mode. Integration mode creates one evaluation identity per intent and must only run against a deliberately isolated temporary Commerce database and matching isolated services. It was not run as part of this documentation update; no evaluation score is claimed. See `python -m app.evaluation.runner --help` from `backend/` for options and required safeguards.
+  Tool                   Purpose
+  ---------------------- ------------------------------------------------
+  `search_restaurants`   Find restaurants using supported filters
+  `get_menu`             Retrieve a restaurant's menu
+  `add_to_cart`          Add an item to the authenticated user's cart
+  `view_cart`            Inspect the current cart
+  `preview_order`        Validate and preview an order before placement
+  `place_order`          Place an order using a valid confirmation
+  `track_order`          Retrieve order status
+  `cancel_order`         Request cancellation where permitted
 
-The Commerce evaluation-token endpoint is `POST /api/eval/token` with JSON fields `diet`, `allergens`, `city`, and `budget`. It creates a persistent evaluation user and returns a bearer token; call it only against an isolated evaluation database, and handle the returned token as a secret. Do not paste it into logs, chat, or a committed file.
+## Safety and business rules
 
-## Current limitations
+-   Commerce validates important restrictions; the Agent's prompt is not
+    the security boundary.
+-   User data and commerce resources are scoped to the authenticated
+    user.
+-   Order placement requires a valid preview/confirmation flow.
+-   The application distinguishes missing or unknown allergen
+    information from a confirmed absence of listed allergens.
+-   The Agent should clarify ambiguous requests instead of guessing
+    important order details.
+-   Prompt instructions cannot override Commerce-side validation.
 
-- Conversational response quality depends on Gemini configuration and has not been certified across all 40 official intents in a live integration evaluation.
-- Delivery ETA is an estimate based on configured coordinates and server-side distance/speed assumptions, not live navigation.
-- The bundled dataset supports its listed cities; unsupported locations can return no matching restaurants.
-- No production deployment, payment integration, or external restaurant fulfillment is claimed here.
+## Local development
 
-## AI use
+The repository is organized into `backend` and `frontend` directories.
 
-AI is used for natural-language interpretation and conversational responses. Commerce and its services remain authoritative for business rules and state-changing operations. See [docs/AI_USAGE.md](docs/AI_USAGE.md) for a concise use and verification record.
+### Backend
+
+Use the project's configured Python virtual environment and install
+dependencies according to the repository's dependency files. Configure
+required environment variables locally. **Do not commit `.env` files or
+paste secrets into issue trackers or documentation.**
+
+The standard local development ports used in this project are:
+
+-   Commerce API: `http://127.0.0.1:8002`
+-   Agent API: `http://127.0.0.1:8003`
+-   Frontend: `http://127.0.0.1:5174`
+
+The isolated evaluation environment uses separate ports and a dedicated
+SQLite database. Do not point evaluation runs at the normal development
+database.
+
+### Frontend
+
+Start the frontend using the package scripts defined in the `frontend`
+directory. The local development URL used during testing is
+`http://127.0.0.1:5174`.
+
+## Testing
+
+Pre-evaluation verification reported:
+
+-   Backend test suite: **166 passed**
+-   Frontend unit tests: **10 passed**
+-   Browser end-to-end test: **1 passed**
+-   Production frontend build: **passed**
+-   Evaluation database integrity check: **passed**
+-   Evaluation database initially contained no evaluation users, carts,
+    or orders.
+
+These are pre-evaluation engineering checks. They are **not** the
+official 40-intent competition evaluation score.
+
+## Official evaluation
+
+**Status: Pending.**
+
+The official dataset contains 40 intent cases. The integration
+evaluation must be run against the isolated evaluation database and the
+local Agent and Commerce services. Add the resulting metrics here only
+after the run completes and the report has been reviewed.
+
+  Metric                  Result
+  ----------------------- --------------------------------------
+  Total intents           40
+  Passed                  Pending
+  Failed                  Pending
+  Unverified              Pending
+  Success rate            Pending
+  Constraint violations   Pending
+  Average tool calls      Pending
+  Latency                 Pending
+  Model/API cost          Not currently surfaced by the runner
+
+## Security notes
+
+-   Keep API keys, JWT secrets, database credentials, and `.env` files
+    out of Git.
+-   Use the dedicated evaluation database for official evaluation.
+-   Do not use real customer payment information.
+-   Do not claim that an order was placed unless Commerce confirms
+    successful placement.
+
+## Project status
+
+The project has passed the documented pre-evaluation checks. The
+official 40-intent integration evaluation and final results publication
+remain outstanding.

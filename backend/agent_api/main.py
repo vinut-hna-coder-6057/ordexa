@@ -16,6 +16,13 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.auth import bearer_scheme, get_current_user
+from app.database import EVALUATION_MODE
+from app.evaluation.storage import (
+    CHECKPOINT_ENV_NAME,
+    EVALUATION_DATA_DIR,
+    expected_evaluation_checkpoint,
+    resolve_checkpoint_path,
+)
 
 from agent_api.schemas import ChatRequest, ChatResponse
 from agent_api.service import (
@@ -26,7 +33,12 @@ from agent_api.service import (
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-CHECKPOINT_DB_PATH = BACKEND_DIR / "data" / "ordexa_checkpoints.sqlite3"
+NORMAL_CHECKPOINT_DB_PATH = BACKEND_DIR / "data" / "ordexa_checkpoints.sqlite3"
+CHECKPOINT_DB_PATH = resolve_checkpoint_path(
+    os.getenv(CHECKPOINT_ENV_NAME),
+    NORMAL_CHECKPOINT_DB_PATH,
+    evaluation_mode=EVALUATION_MODE,
+)
 
 
 logging.basicConfig(level=logging.INFO)
@@ -140,7 +152,8 @@ def _safe_tool_summary(name: str, value, *, arguments: bool = False) -> str:
             "get_menu": ("restaurant_id",),
             "add_to_cart": ("dish_id", "quantity"),
             "remove_from_cart": ("dish_id", "quantity", "remove_all"),
-            "preview_order": ("delivery_latitude", "delivery_longitude"),
+            # Do not surface exact destination coordinates in the activity UI.
+            "preview_order": (),
             "place_order": (),
             "track_order": (),
             "cancel_order": (),
@@ -153,6 +166,15 @@ def _safe_tool_summary(name: str, value, *, arguments: bool = False) -> str:
     except (ValueError, TypeError):
         data = None
     if isinstance(data, dict):
+        if (
+            name == "preview_order"
+            and data.get("status") == "needs_clarification"
+            and data.get("code") == "delivery_address_incomplete"
+        ):
+            return (
+                "Please provide the street or locality and any house/building details. "
+                "A city name alone is not enough to create an order preview."
+            )
         if data.get("status") == "error":
             known = {
                 "dietary_restriction": "This dish does not match your dietary preference.",
@@ -304,6 +326,11 @@ async def health_check(request: Request):
         "status": "healthy" if agent_ready else "unavailable",
         "service": "Ordexa Agent API",
         "agent_ready": agent_ready,
+        "evaluation_mode": EVALUATION_MODE,
+        "storage_isolated": (
+            EVALUATION_MODE
+            and CHECKPOINT_DB_PATH == expected_evaluation_checkpoint(EVALUATION_DATA_DIR)
+        ),
     }
     if not agent_ready:
         body["failure_stage"] = getattr(
@@ -574,25 +601,34 @@ async def chat_stream(
                     name = event.get("name", "")
                     data = event.get("data", {})
                     if kind == "on_tool_start":
-                        yield _sse("tool_start", {
+                        trace = {
                             "name": name,
                             "summary": _safe_tool_summary(name, data.get("input") or {}, arguments=True),
-                        })
+                        }
+                        if event.get("run_id"):
+                            trace["call_id"] = str(event["run_id"])
+                        yield _sse("tool_start", trace)
                     elif kind == "on_tool_end":
                         output = data.get("output")
                         failed = _tool_failed(output)
                         if failed:
                             tool_failed = True
-                        yield _sse("tool_result", {
+                        trace = {
                             "name": name,
                             "status": "failed" if failed else "completed",
                             "summary": _safe_tool_summary(name, getattr(output, "content", output)),
-                        })
+                        }
+                        if event.get("run_id"):
+                            trace["call_id"] = str(event["run_id"])
+                        yield _sse("tool_result", trace)
                     elif kind == "on_tool_error":
                         tool_failed = True
-                        yield _sse("tool_result", {
+                        trace = {
                             "name": name, "status": "failed", "summary": "This action could not be completed.",
-                        })
+                        }
+                        if event.get("run_id"):
+                            trace["call_id"] = str(event["run_id"])
+                        yield _sse("tool_result", trace)
                     elif kind == "on_chat_model_stream":
                         if tool_failed:
                             continue

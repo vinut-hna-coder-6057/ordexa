@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.routers import auth, cart, dishes, evaluation, orders, restaurants, users
+from app.database import EVALUATION_MODE
 
 app = FastAPI(
     title="Ordexa Commerce API",
@@ -28,7 +29,9 @@ app.add_middleware(
 def health_check():
     return {
         "status": "healthy",
-        "service": "Ordexa Commerce API"
+        "service": "Ordexa Commerce API",
+        "evaluation_mode": EVALUATION_MODE,
+        "database_isolated": EVALUATION_MODE,
     }
 
 
