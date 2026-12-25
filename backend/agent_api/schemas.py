@@ -19,3 +19,5 @@ class ChatResponse(BaseModel):
     session_id: str
     reply: str
     status: str = "success"
+    tool_calls: list[dict] = Field(default_factory=list)
+    usage: dict | None = None

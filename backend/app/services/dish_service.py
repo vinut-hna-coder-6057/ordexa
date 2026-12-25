@@ -1,5 +1,6 @@
 
 from app.data.loader import load_dishes, load_restaurants
+from app.services.order_policy import allergen_key
 
 
 def search_dishes(
@@ -42,10 +43,20 @@ def search_dishes(
         if spice_level is not None and dish["spice_level"] != spice_level:
             continue
 
-        dish_allergens = set(dish["allergens"] or [])
-        blocked_allergens = set(exclude_allergens or [])
+        dish_allergens = dish.get("allergens")
+        if not isinstance(dish_allergens, list) or any(
+            not isinstance(value, str) or not value.strip() or not allergen_key(value)
+            for value in dish_allergens
+        ):
+            # Unknown catalog allergy data must never be presented as safe.
+            continue
+        blocked_allergens = {
+            allergen_key(value)
+            for value in (exclude_allergens or [])
+            if isinstance(value, str) and value.strip() and allergen_key(value)
+        }
 
-        if dish_allergens.intersection(blocked_allergens):
+        if {allergen_key(value) for value in dish_allergens}.intersection(blocked_allergens):
             continue
 
         matching_dishes.append({

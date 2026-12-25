@@ -1,24 +1,24 @@
-const STORAGE_KEY = 'ordexa.conversations.v1'
-const SELECTED_KEY = 'ordexa.selectedConversation.v1'
+const conversationsKey = (userId) => `ordexa.conversations.v1.${userId}`
+const selectedKey = (userId) => `ordexa.selectedConversation.v1.${userId}`
 
-export function loadConversations() {
+export function loadConversations(userId) {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
+    const value = JSON.parse(localStorage.getItem(conversationsKey(userId)) || '[]')
     return Array.isArray(value) ? value : []
   } catch {
     return []
   }
 }
 
-export function saveConversations(conversations) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations))
+export function saveConversations(userId, conversations) {
+  localStorage.setItem(conversationsKey(userId), JSON.stringify(conversations))
 }
 
-export function loadSelectedId() {
-  return localStorage.getItem(SELECTED_KEY)
+export function loadSelectedId(userId) {
+  return localStorage.getItem(selectedKey(userId))
 }
 
-export function saveSelectedId(id) {
-  if (id) localStorage.setItem(SELECTED_KEY, id)
-  else localStorage.removeItem(SELECTED_KEY)
+export function saveSelectedId(userId, id) {
+  if (id) localStorage.setItem(selectedKey(userId), id)
+  else localStorage.removeItem(selectedKey(userId))
 }

@@ -1,8 +1,17 @@
 
 import os
 import logging
+import sys
+import json
+from contextvars import ContextVar
+from pathlib import Path
 import httpx
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.security import decode_access_token
 from mcp.server import MCPServer
 
 mcp = MCPServer("Ordexa")
@@ -12,6 +21,17 @@ API_BASE_URL = os.getenv(
     "ORDEXA_API_BASE_URL",
     "http://127.0.0.1:8002"
 )
+_request_access_token: ContextVar[str | None] = ContextVar(
+    "ordexa_mcp_access_token", default=None
+)
+
+
+def _commerce_headers() -> dict[str, str]:
+    token = _request_access_token.get() or os.getenv("ORDEXA_ACCESS_TOKEN")
+    if not token:
+        return {}
+    decode_access_token(token)
+    return {"Authorization": f"Bearer {token}"}
 
 
 @mcp.tool()
@@ -40,7 +60,7 @@ async def search_restaurants(
     restaurants = []
 
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
             offset = 0
             while True:
                 response = await client.get(
@@ -109,7 +129,7 @@ async def get_menu(restaurant_id: str) -> dict:
     if not restaurant_id.strip():
         raise ValueError("Restaurant ID cannot be empty")
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.get(
             f"{API_BASE_URL}/api/v1/restaurants/{restaurant_id}/menu"
         )
@@ -139,7 +159,7 @@ async def add_to_cart(
     if not 1 <= quantity <= 20:
         raise ValueError("Quantity must be between 1 and 20")
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/cart/items",
             json={
@@ -148,7 +168,9 @@ async def add_to_cart(
             }
         )
 
-    response.raise_for_status()
+    error_result = _commerce_error_result(response)
+    if error_result is not None:
+        return error_result
 
     return response.json()
 
@@ -159,7 +181,7 @@ async def view_cart() -> dict:
     including items, quantities and total price.
     """
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.get(
             f"{API_BASE_URL}/api/v1/cart"
         )
@@ -190,7 +212,7 @@ async def remove_from_cart(
         }
 
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
             cart_response = await client.get(f"{API_BASE_URL}/api/v1/cart")
             if cart_response.is_error:
                 return _cart_removal_api_error(cart_response)
@@ -242,6 +264,8 @@ def _cart_removal_api_error(response: httpx.Response) -> dict:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         detail = None
+    if isinstance(detail, dict):
+        detail = detail.get("message")
     if response.status_code in (400, 404, 422) and isinstance(detail, str):
         return {"status": "error", "error": detail}
     return {
@@ -249,8 +273,32 @@ def _cart_removal_api_error(response: httpx.Response) -> dict:
         "error": f"Commerce API returned HTTP {response.status_code}",
     }
 
+
+def _commerce_error_result(response: httpx.Response) -> dict | None:
+    if not response.is_error:
+        return None
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    code = None
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        detail = detail.get("message")
+    if response.status_code in (400, 404, 422) and isinstance(detail, str):
+        result = {"status": "error", "error": detail}
+        if isinstance(code, str):
+            result["code"] = code
+        return result
+    response.raise_for_status()
+    return {"status": "error", "error": f"Commerce API returned HTTP {response.status_code}"}
+
 @mcp.tool()
-async def preview_order(delivery_address: str) -> dict:
+async def preview_order(
+    delivery_address: str,
+    delivery_latitude: float | None = None,
+    delivery_longitude: float | None = None,
+) -> dict:
     """
     Preview the order, including items, pricing
     and confirmation details, before placing it.
@@ -259,22 +307,25 @@ async def preview_order(delivery_address: str) -> dict:
     if not delivery_address.strip():
         raise ValueError("Delivery address cannot be empty")
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/orders/preview",
             json={
-                "delivery_address": delivery_address
+                "delivery_address": delivery_address,
+                "delivery_latitude": delivery_latitude,
+                "delivery_longitude": delivery_longitude,
             }
         )
 
-    response.raise_for_status()
+    error_result = _commerce_error_result(response)
+    if error_result is not None:
+        return error_result
 
     return response.json()
 
 @mcp.tool()
 async def place_order(
-    confirmation_id: str,
-    big_order_ack: bool = False
+    confirmation_id: str
 ) -> dict:
     """
     Place an order using a valid preview confirmation.
@@ -285,16 +336,17 @@ async def place_order(
     if not confirmation_id.strip():
         raise ValueError("Confirmation ID cannot be empty")
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with httpx.AsyncClient(timeout=20, headers=_commerce_headers()) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/orders",
             json={
-                "confirmation_id": confirmation_id,
-                "big_order_ack": big_order_ack
+                "confirmation_id": confirmation_id
             }
         )
 
-    response.raise_for_status()
+    error_result = _commerce_error_result(response)
+    if error_result is not None:
+        return error_result
 
     return response.json()
 
@@ -307,7 +359,7 @@ async def track_order(order_id: str) -> dict:
     if not order_id.strip():
         raise ValueError("Order ID cannot be empty")
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.get(
             f"{API_BASE_URL}/api/v1/orders/{order_id}"
         )
@@ -326,7 +378,7 @@ async def cancel_order(order_id: str) -> dict:
     if not order_id.strip():
         raise ValueError("Order ID cannot be empty")
 
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/orders/{order_id}/cancel"
         )
@@ -335,5 +387,58 @@ async def cancel_order(order_id: str) -> dict:
 
     return response.json()
 
+class BearerTokenMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path") not in ("/mcp", "/mcp/"):
+            await self.app(scope, receive, send)
+            return
+
+        header_values = dict(scope.get("headers", []))
+        authorization = header_values.get(b"authorization", b"").decode("latin-1")
+        scheme, _, token = authorization.partition(" ")
+        try:
+            if scheme.lower() != "bearer" or not token:
+                raise ValueError("Bearer token required")
+            decode_access_token(token)
+        except Exception:
+            body = json.dumps({"detail": "A valid bearer token is required"}).encode()
+            await send({
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        marker = _request_access_token.set(token)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_access_token.reset(marker)
+
+
 if __name__ == "__main__":
-    mcp.run()
+    if os.getenv("ORDEXA_MCP_TRANSPORT", "stdio").casefold() == "streamable-http":
+        import uvicorn
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        mcp_host = os.getenv("ORDEXA_MCP_HOST", "127.0.0.1")
+        mcp_port = int(os.getenv("ORDEXA_MCP_PORT", "8004"))
+        remote_app = mcp.streamable_http_app(
+            transport_security=TransportSecuritySettings(
+                allowed_hosts=[f"{mcp_host}:{mcp_port}"],
+                allowed_origins=[],
+            ),
+        )
+        remote_app.add_middleware(BearerTokenMiddleware)
+        uvicorn.run(
+            remote_app,
+            host=mcp_host,
+            port=mcp_port,
+            log_level="info",
+        )
+    else:
+        mcp.run(transport="stdio")

@@ -1,68 +1,60 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from secrets import token_urlsafe
-from time import monotonic
 
+from app.data.loader import load_dishes, load_restaurants
+from app.models import Cart, CartItem, Order, OrderItem, PendingOrderConfirmation, UserProfile
 from app.services import cart_service
-from app.data.loader import load_restaurants
+from app.services.approval_service import approval_fingerprint, profile_snapshot
+from app.services.eta_service import estimate_delivery_eta, estimate_to_dict, resolve_destination
+from app.services.order_policy import PolicyViolation, validate_dish_for_profile
 
 
-# Configuration
 CONFIRMATION_EXPIRY_SECONDS = 300
 BIG_ORDER_THRESHOLD = Decimal("2000")
 DELIVERY_FEE = Decimal("0.00")
-
-# Temporary in-memory storage
-_pending_confirmations = {}
-_orders = {}
+ORDER_STATUS_TRANSITIONS = {
+    "placed": "accepted",
+    "accepted": "preparing",
+    "preparing": "out_for_delivery",
+    "out_for_delivery": "delivered",
+}
+CANCELLABLE_ORDER_STATUSES = {"placed", "accepted"}
 
 
 def _money(value):
     return Decimal(str(value)).quantize(Decimal("0.01"))
 
 
-def _get_current_cart():
-    cart = cart_service.get_cart()
-
+def _cart_and_restaurant(db, user_id):
+    cart = cart_service.get_cart(db, user_id)
     if not cart["items"]:
         raise ValueError("Your cart is empty")
-
-    restaurant_ids = {
-        item["restaurant_id"]
-        for item in cart["items"]
-    }
-
+    restaurant_ids = {item["restaurant_id"] for item in cart["items"]}
     if len(restaurant_ids) != 1:
-        raise ValueError(
-            "All items in an order must belong to one restaurant"
-        )
-
+        raise ValueError("All items in an order must belong to one restaurant")
     restaurant_id = next(iter(restaurant_ids))
-
     restaurant = next(
-        (
-            item for item in load_restaurants()
-            if item["id"] == restaurant_id
-        ),
-        None
+        (item for item in load_restaurants() if item["id"] == restaurant_id),
+        None,
     )
-
     if restaurant is None:
         raise LookupError("Restaurant not found")
-
     if not restaurant["is_open"]:
         raise ValueError("Restaurant is currently closed")
-
-    return cart, restaurant
+    profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
+    if profile is None:
+        raise LookupError("User profile not found")
+    dish_catalog = {dish["id"]: dish for dish in load_dishes()}
+    for item in cart["items"]:
+        dish = dish_catalog.get(item["dish_id"])
+        if dish is None:
+            raise LookupError("A dish in your cart is no longer available")
+        validate_dish_for_profile(dish, profile)
+    return cart, restaurant, profile
 
 
 def _cart_snapshot(cart, restaurant):
-    """
-    Creates a stable snapshot of the cart.
-    This is used to ensure the cart has not changed
-    after the customer previews the order.
-    """
-
     return {
         "restaurant_id": restaurant["id"],
         "items": sorted(
@@ -70,139 +62,308 @@ def _cart_snapshot(cart, restaurant):
                 {
                     "dish_id": item["dish_id"],
                     "quantity": item["quantity"],
-                    "unit_price": str(_money(item["unit_price"]))
+                    "unit_price": str(_money(item["unit_price"])),
                 }
                 for item in cart["items"]
             ],
-            key=lambda item: item["dish_id"]
-        )
+            key=lambda item: item["dish_id"],
+        ),
     }
 
 
-def preview_order(delivery_address):
+def _item_response(item):
+    value = item.get if isinstance(item, dict) else lambda key: getattr(item, key)
+    return {
+        "dish_id": value("dish_id"),
+        "dish_name": value("dish_name"),
+        "restaurant_id": value("restaurant_id"),
+        "restaurant_name": value("restaurant_name"),
+        "quantity": value("quantity"),
+        "unit_price": float(value("unit_price")),
+        "subtotal": float(value("subtotal")),
+    }
+
+
+def _order_response(order):
+    return {
+        "order_id": order.order_id,
+        "confirmation_id": order.confirmation_id,
+        "status": order.status,
+        "delivery_address": order.delivery_address,
+        "restaurant_name": order.restaurant_name,
+        "items": [_item_response(item) for item in order.items],
+        "item_count": order.item_count,
+        "subtotal": float(order.subtotal),
+        "delivery_fee": float(order.delivery_fee),
+        "total": float(order.total),
+        "created_at": order.created_at.isoformat(),
+        "prep_minutes": order.prep_minutes,
+        "travel_minutes": order.travel_minutes,
+        "eta_minutes": order.eta_minutes,
+        "distance_km": float(order.distance_km) if order.distance_km is not None else None,
+        "eta_available": order.eta_minutes is not None,
+        "eta_unavailable_reason": order.eta_unavailable_reason,
+    }
+
+
+def preview_order(
+    db,
+    user_id,
+    delivery_address,
+    delivery_latitude=None,
+    delivery_longitude=None,
+):
     if not delivery_address or not delivery_address.strip():
         raise ValueError("Delivery address is required")
-
-    cart, restaurant = _get_current_cart()
-
+    cart, restaurant, profile = _cart_and_restaurant(db, user_id)
+    # Items from a single restaurant can be prepared concurrently. Estimate
+    # the kitchen portion using the longest item's prep time, not their sum.
+    dishes_by_id = {item["id"]: item for item in load_dishes()}
+    prep_minutes = max(
+        (int(dishes_by_id[item["dish_id"]]["prep_minutes"]) for item in cart["items"]),
+        default=0,
+    )
+    destination = resolve_destination(
+        delivery_address, delivery_latitude, delivery_longitude
+    )
+    eta = estimate_delivery_eta(
+        prep_minutes=prep_minutes,
+        restaurant_latitude=restaurant.get("lat"),
+        restaurant_longitude=restaurant.get("lng"),
+        destination=destination,
+    )
+    eta_fields = estimate_to_dict(eta)
     subtotal = _money(cart["total"])
     delivery_fee = DELIVERY_FEE
     total = subtotal + delivery_fee
-
-    confirmation_id = token_urlsafe(24)
-
-    snapshot = _cart_snapshot(cart, restaurant)
-
-    _pending_confirmations[confirmation_id] = {
-        "snapshot": snapshot,
-        "delivery_address": delivery_address.strip(),
-        "restaurant_name": restaurant["name"],
-        "items": cart["items"],
-        "item_count": cart["item_count"],
-        "subtotal": float(subtotal),
-        "delivery_fee": float(delivery_fee),
-        "total": float(total),
-        "expires_at": monotonic() + CONFIRMATION_EXPIRY_SECONDS
-    }
-
+    trusted_profile = profile_snapshot(profile)
+    budget_limit = _money(trusted_profile["default_order_budget"])
+    confirmation_id = token_urlsafe(32)
+    items = [_item_response(item) for item in cart["items"]]
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=CONFIRMATION_EXPIRY_SECONDS)
+    pending = PendingOrderConfirmation(
+        confirmation_id=confirmation_id,
+        user_id=user_id,
+        cart_snapshot=_cart_snapshot(cart, restaurant),
+        delivery_address=delivery_address.strip(),
+        restaurant_name=restaurant["name"],
+        items_snapshot=items,
+        item_count=cart["item_count"],
+        subtotal=subtotal,
+        delivery_fee=delivery_fee,
+        total=total,
+        prep_minutes=eta.prep_minutes,
+        travel_minutes=eta.travel_minutes,
+        eta_minutes=eta.eta_minutes,
+        distance_km=eta.distance_km,
+        eta_unavailable_reason=eta.eta_unavailable_reason,
+        expires_at=expires_at,
+        profile_snapshot=trusted_profile,
+    )
+    db.add(pending)
+    db.commit()
     return {
         "confirmation_id": confirmation_id,
         "expires_in_seconds": CONFIRMATION_EXPIRY_SECONDS,
-        "delivery_address": delivery_address.strip(),
-        "restaurant_name": restaurant["name"],
-        "items": cart["items"],
-        "item_count": cart["item_count"],
+        "delivery_address": pending.delivery_address,
+        "restaurant_name": pending.restaurant_name,
+        "items": items,
+        "item_count": pending.item_count,
         "subtotal": float(subtotal),
         "delivery_fee": float(delivery_fee),
         "total": float(total),
-        "requires_big_order_ack": total > BIG_ORDER_THRESHOLD
+        "requires_big_order_ack": total > BIG_ORDER_THRESHOLD,
+        "budget_limit": float(budget_limit),
+        "over_budget": total > budget_limit,
+        "requires_budget_ack": total > budget_limit,
+        **eta_fields,
     }
 
 
-def place_order(confirmation_id, big_order_ack=False):
-    confirmation = _pending_confirmations.get(confirmation_id)
-
-    if confirmation is None:
-        raise LookupError(
-            "Invalid or already used confirmation ID"
+def _get_pending(db, user_id, confirmation_id):
+    pending = (
+        db.query(PendingOrderConfirmation)
+        .filter(
+            PendingOrderConfirmation.confirmation_id == confirmation_id,
+            PendingOrderConfirmation.user_id == user_id,
         )
-
-    if monotonic() > confirmation["expires_at"]:
-        del _pending_confirmations[confirmation_id]
-        raise ValueError("Order confirmation has expired")
-
-    if (
-        confirmation["total"] > BIG_ORDER_THRESHOLD
-        and not big_order_ack
-    ):
-        raise ValueError(
-            "Orders above ₹2,000 require explicit acknowledgement"
-        )
-
-    current_cart, restaurant = _get_current_cart()
-
-    current_snapshot = _cart_snapshot(
-        current_cart,
-        restaurant
+        .first()
     )
+    if pending is None:
+        raise LookupError("Invalid or already used confirmation ID")
 
-    if current_snapshot != confirmation["snapshot"]:
-        raise ValueError(
-            "Your cart has changed. Please preview your order again."
-        )
-
-    # Create order
-    order_id = "ORD-" + token_urlsafe(8)
-
-    order = {
-        "order_id": order_id,
-        "confirmation_id": confirmation_id,
-        "status": "placed",
-        "delivery_address": confirmation["delivery_address"],
-        "restaurant_name": confirmation["restaurant_name"],
-        "items": confirmation["items"],
-        "item_count": confirmation["item_count"],
-        "subtotal": confirmation["subtotal"],
-        "delivery_fee": confirmation["delivery_fee"],
-        "total": confirmation["total"],
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-
-    _orders[order_id] = order
-
-    # Consume confirmation so it cannot be reused
-    del _pending_confirmations[confirmation_id]
-
-    # Clear the cart after successful placement
-    cart_service.clear_cart()
-
-    return order
+    expires_at = pending.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > expires_at:
+        db.delete(pending)
+        db.commit()
+        raise ValueError("Order confirmation has expired")
+    return pending
 
 
-def get_order(order_id):
-    order = _orders.get(order_id)
+def _validate_pending_snapshot(db, user_id, pending):
+    if pending.profile_snapshot is None:
+        raise ValueError("This preview predates secure approval. Create a fresh preview.")
+    profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
+    if profile is None:
+        raise LookupError("User profile not found")
+    if profile_snapshot(profile) != pending.profile_snapshot:
+        raise ValueError("Your profile preferences or budget changed. Create a fresh preview.")
+    cart, restaurant, profile = _cart_and_restaurant(db, user_id)
+    if _cart_snapshot(cart, restaurant) != pending.cart_snapshot:
+        raise ValueError("Your cart has changed. Please preview your order again.")
+    current_items = sorted(
+        [_item_response(item) for item in cart["items"]], key=lambda item: item["dish_id"]
+    )
+    saved_items = sorted(pending.items_snapshot, key=lambda item: item["dish_id"])
+    if current_items != saved_items or restaurant["name"] != pending.restaurant_name:
+        raise ValueError("Menu prices or details changed. Create a fresh preview.")
+    if _money(cart["total"]) + _money(pending.delivery_fee) != _money(pending.total):
+        raise ValueError("The order total changed. Create a fresh preview.")
+    return cart, restaurant, profile
 
-    if order is None:
-        raise LookupError("Order not found")
 
-    return order
-
-
-def cancel_order(order_id):
-    order = _orders.get(order_id)
-
-    if order is None:
-        raise LookupError("Order not found")
-
-    if order["status"] not in ("placed", "confirmed"):
-        raise ValueError(
-            "This order can no longer be cancelled"
-        )
-
-    order["status"] = "cancelled"
-
+def approve_order(db, user_id, confirmation_id):
+    pending = _get_pending(db, user_id, confirmation_id)
+    _validate_pending_snapshot(db, user_id, pending)
+    pending.approved_at = datetime.now(timezone.utc)
+    pending.approval_fingerprint = approval_fingerprint(pending)
+    pending.budget_acknowledged_at = None
+    pending.budget_acknowledged_total = None
+    pending.large_order_acknowledged_at = None
+    pending.large_order_acknowledged_total = None
+    db.commit()
+    budget = _money(pending.profile_snapshot["default_order_budget"])
     return {
-        "order_id": order_id,
-        "status": "cancelled",
-        "message": "Order cancelled successfully"
+        "confirmation_id": pending.confirmation_id,
+        "approved": True,
+        "requires_budget_ack": pending.total > budget,
+        "requires_large_order_ack": pending.total > BIG_ORDER_THRESHOLD,
+        "total": float(pending.total),
     }
+
+
+def acknowledge_order(db, user_id, confirmation_id, acknowledgement_type, acknowledged_total):
+    pending = _get_pending(db, user_id, confirmation_id)
+    _validate_pending_snapshot(db, user_id, pending)
+    if pending.approved_at is None or pending.approval_fingerprint != approval_fingerprint(pending):
+        raise ValueError("Approve this exact preview before acknowledging it.")
+    if _money(acknowledged_total) != _money(pending.total):
+        raise ValueError("Acknowledged total does not match this order preview.")
+    if acknowledgement_type == "budget":
+        if pending.total <= _money(pending.profile_snapshot["default_order_budget"]):
+            raise ValueError("This preview does not exceed your configured budget.")
+        pending.budget_acknowledged_at = datetime.now(timezone.utc)
+        pending.budget_acknowledged_total = _money(pending.total)
+    elif acknowledgement_type == "large_order":
+        if pending.total <= BIG_ORDER_THRESHOLD:
+            raise ValueError("The separate acknowledgement is only required above â‚¹2,000.")
+        pending.large_order_acknowledged_at = datetime.now(timezone.utc)
+        pending.large_order_acknowledged_total = _money(pending.total)
+    else:
+        raise ValueError("Unsupported order acknowledgement.")
+    db.commit()
+    return {
+        "confirmation_id": pending.confirmation_id,
+        "acknowledgement_type": acknowledgement_type,
+        "acknowledged_total": float(pending.total),
+        "recorded": True,
+    }
+
+
+def place_order(db, user_id, confirmation_id):
+    pending = _get_pending(db, user_id, confirmation_id)
+    cart, restaurant, profile = _validate_pending_snapshot(db, user_id, pending)
+    if _cart_snapshot(cart, restaurant) != pending.cart_snapshot:
+        raise ValueError("Your cart has changed. Please preview your order again.")
+    if pending.approved_at is None or pending.approval_fingerprint != approval_fingerprint(pending):
+        raise ValueError("This preview has not been explicitly approved by you.")
+    if pending.total > _money(profile.default_order_budget) and (
+        pending.budget_acknowledged_at is None
+        or pending.budget_acknowledged_total != _money(pending.total)
+    ):
+        raise ValueError("A separate acknowledgement of the exact over-budget total is required.")
+    if pending.total > BIG_ORDER_THRESHOLD and (
+        pending.large_order_acknowledged_at is None
+        or pending.large_order_acknowledged_total != _money(pending.total)
+    ):
+        raise ValueError("A separate acknowledgement of the exact total above â‚¹2,000 is required.")
+
+    order = Order(
+        order_id="ORD-" + token_urlsafe(12),
+        user_id=user_id,
+        confirmation_id=pending.confirmation_id,
+        status="placed",
+        delivery_address=pending.delivery_address,
+        restaurant_name=pending.restaurant_name,
+        item_count=pending.item_count,
+        subtotal=pending.subtotal,
+        delivery_fee=pending.delivery_fee,
+        total=pending.total,
+        prep_minutes=pending.prep_minutes,
+        travel_minutes=pending.travel_minutes,
+        eta_minutes=pending.eta_minutes,
+        distance_km=pending.distance_km,
+        eta_unavailable_reason=pending.eta_unavailable_reason,
+    )
+    for item in pending.items_snapshot:
+        order.items.append(OrderItem(**item))
+
+    db.add(order)
+    db.delete(pending)
+    cart_record = db.query(Cart).filter(Cart.user_id == user_id).first()
+    if cart_record is not None:
+        db.query(CartItem).filter(CartItem.cart_id == cart_record.id).delete(synchronize_session=False)
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)
+
+
+def get_order(db, user_id, order_id):
+    order = db.query(Order).filter(Order.order_id == order_id, Order.user_id == user_id).first()
+    if order is None:
+        raise LookupError("Order not found")
+    return _order_response(order)
+
+
+def cancel_order(db, user_id, order_id):
+    order = db.query(Order).filter(Order.order_id == order_id, Order.user_id == user_id).first()
+    if order is None:
+        raise LookupError("Order not found")
+    if order.status not in CANCELLABLE_ORDER_STATUSES:
+        raise ValueError("This order can no longer be cancelled")
+    order.status = "cancelled"
+    db.commit()
+    return {
+        "order_id": order.order_id,
+        "status": "cancelled",
+        "message": "Order cancelled successfully",
+    }
+
+
+def advance_order_status(db, user_id, order_id):
+    """Advance an owned order by one deterministic simulator step."""
+    order = db.query(Order).filter(
+        Order.order_id == order_id,
+        Order.user_id == user_id,
+    ).first()
+    if order is None:
+        raise LookupError("Order not found")
+    next_status = ORDER_STATUS_TRANSITIONS.get(order.status)
+    if next_status is None:
+        raise ValueError("This order cannot advance to another status")
+
+    if next_status == "accepted":
+        restaurant_ids = {item.restaurant_id for item in order.items}
+        restaurants = {item["id"]: item for item in load_restaurants()}
+        if not restaurant_ids or any(
+            restaurant_id not in restaurants or not restaurants[restaurant_id]["is_open"]
+            for restaurant_id in restaurant_ids
+        ):
+            raise ValueError("A closed or unavailable restaurant cannot accept this order")
+
+    order.status = next_status
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)

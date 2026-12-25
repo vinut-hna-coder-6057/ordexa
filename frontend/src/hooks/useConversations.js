@@ -6,17 +6,21 @@ function makeConversation() {
   return { id: crypto.randomUUID(), title: 'New conversation', createdAt: now, updatedAt: now, messages: [] }
 }
 
-export function useConversations() {
-  const [conversations, setConversations] = useState(loadConversations)
-  const [selectedId, setSelectedId] = useState(loadSelectedId)
+export function useConversations(userId) {
+  const [conversations, setConversations] = useState(() => loadConversations(userId))
+  const [selectedId, setSelectedId] = useState(() => loadSelectedId(userId))
   const activeConversation = useMemo(() => conversations.find((item) => item.id === selectedId) || null, [conversations, selectedId])
 
   useEffect(() => {
-    saveConversations(conversations)
-  }, [conversations])
+    setConversations(loadConversations(userId))
+    setSelectedId(loadSelectedId(userId))
+  }, [userId])
   useEffect(() => {
-    saveSelectedId(selectedId)
-  }, [selectedId])
+    saveConversations(userId, conversations)
+  }, [userId, conversations])
+  useEffect(() => {
+    saveSelectedId(userId, selectedId)
+  }, [userId, selectedId])
 
   function createConversation() {
     const conversation = makeConversation()

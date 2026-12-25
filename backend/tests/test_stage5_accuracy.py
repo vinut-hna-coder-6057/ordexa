@@ -1,0 +1,334 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from fastapi.security import HTTPAuthorizationCredentials
+from langchain_core.messages import AIMessage, ToolMessage
+
+from agent_api import main as agent_api
+from agent_api.main import _safe_tool_summary
+from agent_api.service import SYSTEM_PROMPT
+from app.auth import bearer_scheme, get_current_user
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "expected"),
+    [
+        ("view_cart", {"item_count": 1}, "Cart pricing unavailable"),
+        ("preview_order", {"confirmation_id": "preview-test"}, "Preview pricing unavailable"),
+        ("place_order", {"order_id": "order-test"}, "Placement result unavailable"),
+        ("track_order", {"order_id": "order-test"}, "Order status unavailable"),
+        ("cancel_order", {"order_id": "order-test"}, "Cancellation result unavailable"),
+    ],
+)
+def test_incomplete_commerce_results_do_not_invent_price_or_success(name, payload, expected):
+    summary = _safe_tool_summary(name, payload)
+    assert summary == expected
+    assert "₹0" not in summary
+    assert "confirmed" not in summary.casefold()
+    assert "updated" not in summary.casefold()
+
+
+def test_tool_summaries_preserve_commerce_price_and_order_status():
+    assert _safe_tool_summary("view_cart", {"item_count": 2, "total": 318.5}) == (
+        "Cart has 2 items · total ₹318.5"
+    )
+    assert _safe_tool_summary("preview_order", {"total": 368.5}) == (
+        "Preview total ₹368.5 · ETA unavailable"
+    )
+    assert _safe_tool_summary("place_order", {"status": "placed"}) == "Order placed · status placed"
+    assert _safe_tool_summary("track_order", {"status": "out_for_delivery"}) == (
+        "Order status: out_for_delivery"
+    )
+    assert _safe_tool_summary("cancel_order", {"status": "cancelled"}) == "Order cancelled"
+
+
+def test_preview_tool_summary_uses_commerce_eta_components_and_total():
+    summary = _safe_tool_summary(
+        "preview_order",
+        {
+            "total": 368.5,
+            "eta_available": True,
+            "prep_minutes": 12,
+            "travel_minutes": 8,
+            "eta_minutes": 20,
+        },
+    )
+    assert "prep 12 min" in summary
+    assert "travel 8 min" in summary
+    assert "total ETA 20 minutes" in summary
+
+
+def test_preview_without_eta_is_not_given_a_travel_time():
+    summary = _safe_tool_summary(
+        "preview_order",
+        {"total": 368.5, "eta_available": False, "prep_minutes": 12},
+    )
+    assert "ETA unavailable" in summary
+    assert "12 min" not in summary
+
+
+def test_system_prompt_requires_grounded_availability_order_eta_and_price_claims():
+    normalized = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "restaurant as open" in normalized
+    assert "dish's availability" in normalized
+    assert "unverified" in normalized and "availability" in normalized
+    assert "delivered" in normalized
+    assert "never claim an operation succeeded unless its tool confirms success" in normalized
+    assert "a preview is not a placed order" in normalized
+    assert "status=error" in normalized
+    assert "discount" in normalized and "delivery fee" in normalized
+    assert "live navigation" in normalized
+    assert "preparation" in normalized and "total eta" in normalized
+    assert "unavailable" in normalized
+
+
+@pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
+def test_agent_api_does_not_return_successful_claim_after_commerce_tool_error(
+    monkeypatch, tmp_path, tool_name
+):
+    monkeypatch.setattr(agent_api, "CHECKPOINT_DB_PATH", tmp_path / f"{tool_name}.sqlite3")
+    user = SimpleNamespace(
+        id=f"accuracy-{tool_name}",
+        profile=SimpleNamespace(
+            dietary_preference="veg", city="Bengaluru", allergens=[],
+            default_order_budget="500.00",
+        ),
+    )
+    agent_api.app.dependency_overrides[bearer_scheme] = lambda: HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials=f"test-{tool_name}"
+    )
+    agent_api.app.dependency_overrides[get_current_user] = lambda: user
+
+    async def build_agent(checkpointer, **kwargs):
+        class ErrorAgent:
+            async def ainvoke(self, input_value, config):
+                return {
+                    "messages": [
+                        ToolMessage(
+                            content="Commerce rejected the request",
+                            tool_call_id="call-1",
+                            name=tool_name,
+                            status="error",
+                        ),
+                        AIMessage(content="The operation succeeded."),
+                    ]
+                }
+
+        return ErrorAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_agent)
+    try:
+        with TestClient(agent_api.app) as client:
+            response = client.post(
+                "/api/v1/assistant/chat",
+                json={"session_id": "error-case", "message": "Do the operation"},
+            )
+    finally:
+        agent_api.app.dependency_overrides.pop(bearer_scheme, None)
+        agent_api.app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 502
+    assert "reply" not in response.json()
+    assert "succeeded" not in response.text.casefold()
+
+
+def test_agent_api_reports_timeout_without_claiming_operation_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent_api, "CHECKPOINT_DB_PATH", tmp_path / "timeout.sqlite3")
+    user = SimpleNamespace(
+        id="accuracy-timeout",
+        profile=SimpleNamespace(
+            dietary_preference="veg", city="Bengaluru", allergens=[],
+            default_order_budget="500.00",
+        ),
+    )
+    agent_api.app.dependency_overrides[bearer_scheme] = lambda: HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="test-timeout"
+    )
+    agent_api.app.dependency_overrides[get_current_user] = lambda: user
+
+    async def build_agent(checkpointer, **kwargs):
+        class TimeoutAgent:
+            async def ainvoke(self, input_value, config):
+                raise asyncio.TimeoutError()
+
+        return TimeoutAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_agent)
+    try:
+        with TestClient(agent_api.app) as client:
+            response = client.post(
+                "/api/v1/assistant/chat",
+                json={"session_id": "timeout-case", "message": "Place my order"},
+            )
+    finally:
+        agent_api.app.dependency_overrides.pop(bearer_scheme, None)
+        agent_api.app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 504
+    assert "reply" not in response.json()
+
+
+@pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
+def test_streaming_agent_suppresses_success_text_after_commerce_failure(
+    monkeypatch, tmp_path, tool_name
+):
+    claims = {
+        "place_order": "The order was placed.",
+        "cancel_order": "The order was cancelled.",
+        "track_order": "The order was delivered.",
+    }
+    monkeypatch.setattr(
+        agent_api, "CHECKPOINT_DB_PATH", tmp_path / f"{tool_name}-stream-error.sqlite3"
+    )
+    user = SimpleNamespace(
+        id="accuracy-stream-error",
+        profile=SimpleNamespace(
+            dietary_preference="veg", city="Bengaluru", allergens=[],
+            default_order_budget="500.00",
+        ),
+    )
+    agent_api.app.dependency_overrides[bearer_scheme] = lambda: HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="test-stream-error"
+    )
+    agent_api.app.dependency_overrides[get_current_user] = lambda: user
+
+    async def build_agent(checkpointer, **kwargs):
+        class FailedStreamAgent:
+            async def astream_events(self, input_value, config, version):
+                yield {
+                    "event": "on_tool_end",
+                    "name": tool_name,
+                    "data": {"output": {"status": "error", "error": "Approval required"}},
+                }
+                yield {
+                    "event": "on_chat_model_stream",
+                    "name": "model",
+                    "data": {"chunk": SimpleNamespace(content=claims[tool_name])},
+                }
+
+        return FailedStreamAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_agent)
+    try:
+        with TestClient(agent_api.app) as client:
+            response = client.post(
+                "/api/v1/assistant/chat/stream",
+                json={"session_id": "stream-error", "message": "Place my order"},
+            )
+    finally:
+        agent_api.app.dependency_overrides.pop(bearer_scheme, None)
+        agent_api.app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200
+    assert '"status": "failed"' in response.text
+    assert 'event: error' in response.text
+    assert 'event: done' not in response.text
+    assert claims[tool_name] not in response.text
+
+
+def test_agent_availability_and_price_evidence_is_not_conflated():
+    from app.services.restaurant_service import search_restaurants
+    from app.data.loader import load_dishes
+
+    restaurants = search_restaurants(city="Bengaluru")
+    assert restaurants
+    assert all("is_open" in restaurant for restaurant in restaurants)
+    dishes = load_dishes()
+    assert dishes
+    # Dish availability is not a field in the bundled menu. The Agent must not
+    # infer it from the parent restaurant's is_open value.
+    assert all("is_available" not in dish for dish in dishes)
+    assert all("price" in dish for dish in dishes)
+
+
+def test_closed_restaurant_is_not_reported_open_or_orderable(
+    commerce_client, register_user, monkeypatch
+):
+    from app.services import cart_service, restaurant_service
+
+    closed = [{**restaurant_service.load_restaurants()[0], "id": "R001", "is_open": False}]
+    monkeypatch.setattr(restaurant_service, "load_restaurants", lambda: closed)
+    monkeypatch.setattr(cart_service, "load_restaurants", lambda: closed)
+    headers = {
+        "Authorization": f"Bearer {register_user('closed-shop@example.test').json()['access_token']}"
+    }
+    listed = commerce_client.get("/api/v1/restaurants", params={"city": closed[0]["city"]})
+    open_only = commerce_client.get(
+        "/api/v1/restaurants",
+        params={"city": closed[0]["city"], "is_open": True},
+    )
+    add = commerce_client.post(
+        "/api/v1/cart/items", headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+
+    assert any(row["id"] == "R001" and row["is_open"] is False for row in listed.json()["results"])
+    assert all(row["id"] != "R001" for row in open_only.json()["results"])
+    assert add.status_code == 400
+    assert add.json()["detail"] == "This restaurant is currently closed"
+
+
+def test_two_users_keep_cart_totals_order_history_and_profiles_separate(
+    commerce_client, register_user
+):
+    user_a = register_user(
+        "accuracy-a@example.test", city="Bengaluru", dietary_preference="veg",
+        default_order_budget=2000,
+    ).json()
+    user_b = register_user(
+        "accuracy-b@example.test", city="Pune", dietary_preference="jain",
+        default_order_budget=2000,
+    ).json()
+    headers_a = {"Authorization": f"Bearer {user_a['access_token']}"}
+    headers_b = {"Authorization": f"Bearer {user_b['access_token']}"}
+
+    cart_a = commerce_client.post(
+        "/api/v1/cart/items", headers=headers_a,
+        json={"dish_id": "D0001", "quantity": 2},
+    ).json()
+    cart_b = commerce_client.post(
+        "/api/v1/cart/items", headers=headers_b,
+        json={"dish_id": "D0003", "quantity": 3},
+    ).json()
+    price_a = commerce_client.get("/api/v1/dishes/D0001").json()["price"]
+    price_b = commerce_client.get("/api/v1/dishes/D0003").json()["price"]
+
+    assert [item["dish_id"] for item in cart_a["items"]] == ["D0001"]
+    assert [item["dish_id"] for item in cart_b["items"]] == ["D0003"]
+    assert cart_a["item_count"] == 2 and cart_a["total"] == price_a * 2
+    assert cart_b["item_count"] == 3 and cart_b["total"] == price_b * 3
+
+    order_ids = []
+    for headers in (headers_a, headers_b):
+        preview = commerce_client.post(
+            "/api/v1/orders/preview", headers=headers,
+            json={"delivery_address": "Isolated test destination"},
+        ).json()
+        assert preview["total"] == preview["subtotal"] + preview["delivery_fee"]
+        assert commerce_client.post(
+            "/api/v1/orders/approval", headers=headers,
+            json={"confirmation_id": preview["confirmation_id"]},
+        ).status_code == 200
+        placed = commerce_client.post(
+            "/api/v1/orders", headers=headers,
+            json={"confirmation_id": preview["confirmation_id"]},
+        )
+        assert placed.status_code == 201
+        order_ids.append(placed.json()["order_id"])
+
+    history_a = commerce_client.get("/api/v1/orders", headers=headers_a).json()
+    history_b = commerce_client.get("/api/v1/orders", headers=headers_b).json()
+    assert [row["order_id"] for row in history_a] == [order_ids[0]]
+    assert [row["order_id"] for row in history_b] == [order_ids[1]]
+    assert order_ids[1] not in {row["order_id"] for row in history_a}
+    assert order_ids[0] not in {row["order_id"] for row in history_b}
+
+    update = commerce_client.patch(
+        "/api/v1/users/me", headers=headers_a,
+        json={"city": "Chennai", "dietary_preference": "eggetarian"},
+    )
+    assert update.status_code == 200
+    assert commerce_client.get("/api/v1/users/me", headers=headers_a).json()["city"] == "Chennai"
+    assert commerce_client.get("/api/v1/users/me", headers=headers_b).json()["city"] == "Pune"

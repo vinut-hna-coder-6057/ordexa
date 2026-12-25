@@ -16,7 +16,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from agent_api import main as agent_api
-from app.services import cart_service
+from app.database import get_db
 
 
 BACKEND_DIR = agent_api.BACKEND_DIR
@@ -25,7 +25,8 @@ MCP_SERVER = BACKEND_DIR / "mcp_server" / "server.py"
 
 
 @pytest.fixture
-def commerce_api():
+def commerce_api(test_database, monkeypatch):
+    monkeypatch.setenv("ORDEXA_JWT_SECRET", "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -46,23 +47,32 @@ def commerce_api():
         time.sleep(0.025)
     assert server.started, "Isolated Commerce API did not start"
 
-    cart_service.clear_cart()
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}") as client:
+        token_response = client.post(
+            "/api/eval/token",
+            json={"diet": "nonveg", "allergens": [], "city": "Bengaluru", "budget": 500},
+        )
+        assert token_response.status_code == 200
+        access_token = token_response.json()["token"]
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield {"url": f"http://127.0.0.1:{port}", "token": access_token}
     finally:
-        cart_service.clear_cart()
         server.should_exit = True
         thread.join(timeout=5)
 
 
-def _mcp_client(api_url):
+def _mcp_client(api_url, access_token):
     return MultiServerMCPClient(
         {
             "ordexa": {
                 "transport": "stdio",
                 "command": str(MCP_PYTHON),
                 "args": ["-u", str(MCP_SERVER)],
-                "env": {"ORDEXA_API_BASE_URL": api_url},
+                "env": {
+                    "ORDEXA_API_BASE_URL": api_url,
+                    "ORDEXA_ACCESS_TOKEN": access_token,
+                    "ORDEXA_JWT_SECRET": "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq",
+                },
             }
         }
     )
@@ -87,13 +97,16 @@ async def _add(client, dish_id, quantity):
 
 
 def test_mcp_remove_tool_discovery_quantity_all_missing_and_totals(commerce_api):
+    api_url = commerce_api["url"]
+    headers = {"Authorization": f"Bearer {commerce_api['token']}"}
+
     async def exercise():
-        async with httpx.AsyncClient(base_url=commerce_api) as http:
+        async with httpx.AsyncClient(base_url=api_url, headers=headers) as http:
             initial = await _add(http, "D0001", 3)
             initial = await _add(http, "D0002", 2)
             tools = {
                 tool.name: tool
-                for tool in await _mcp_client(commerce_api).get_tools()
+                for tool in await _mcp_client(api_url, commerce_api["token"]).get_tools()
             }
             assert "remove_from_cart" in tools
 
@@ -185,7 +198,7 @@ class RemoveOneModel(BaseChatModel):
 
 
 def test_agent_api_runs_cart_removal_through_langgraph_and_mcp(
-    commerce_api, monkeypatch, tmp_path
+    commerce_api, test_database, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(
         agent_api,
@@ -193,8 +206,21 @@ def test_agent_api_runs_cart_removal_through_langgraph_and_mcp(
         tmp_path / "cart-removal-checkpoint.sqlite3",
     )
 
-    async def build_test_agent(checkpointer):
-        tools = await _mcp_client(commerce_api).get_tools()
+    api_url = commerce_api["url"]
+    token = commerce_api["token"]
+    test_session_factory = test_database["session_factory"]
+
+    def override_agent_db():
+        session = test_session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    agent_api.app.dependency_overrides[get_db] = override_agent_db
+
+    async def build_test_agent(checkpointer, access_token=None, profile=None):
+        tools = await _mcp_client(api_url, access_token or token).get_tools()
         assert any(tool.name == "remove_from_cart" for tool in tools)
         return create_agent(
             model=RemoveOneModel(),
@@ -204,7 +230,10 @@ def test_agent_api_runs_cart_removal_through_langgraph_and_mcp(
         )
 
     monkeypatch.setattr(agent_api, "build_agent", build_test_agent)
-    with httpx.Client(base_url=commerce_api) as commerce:
+    with httpx.Client(
+        base_url=api_url,
+        headers={"Authorization": f"Bearer {token}"},
+    ) as commerce:
         seeded = commerce.post(
             "/api/v1/cart/items",
             json={"dish_id": "D0001", "quantity": 2},
@@ -218,12 +247,19 @@ def test_agent_api_runs_cart_removal_through_langgraph_and_mcp(
                 "session_id": "cart-removal-test",
                 "message": "Remove one Mysore Masala Dosa from my cart.",
             },
+            headers={"Authorization": f"Bearer {token}"},
         )
 
-    assert response.status_code == 200, response.text
-    assert json.loads(response.json()["reply"])["item_count"] == 1
-    with httpx.Client(base_url=commerce_api) as commerce:
-        updated = commerce.get("/api/v1/cart").json()
-    assert updated["item_count"] == 1
-    assert updated["items"][0]["dish_id"] == "D0001"
-    assert updated["items"][0]["quantity"] == 1
+    try:
+        assert response.status_code == 200, response.text
+        assert json.loads(response.json()["reply"])["item_count"] == 1
+        with httpx.Client(
+            base_url=api_url,
+            headers={"Authorization": f"Bearer {token}"},
+        ) as commerce:
+            updated = commerce.get("/api/v1/cart").json()
+        assert updated["item_count"] == 1
+        assert updated["items"][0]["dish_id"] == "D0001"
+        assert updated["items"][0]["quantity"] == 1
+    finally:
+        agent_api.app.dependency_overrides.pop(get_db, None)

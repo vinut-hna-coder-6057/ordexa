@@ -2,7 +2,9 @@ import asyncio
 import logging
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -12,6 +14,29 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from agent_api import main as agent_api
 from agent_api.service import GeminiInitializationError
+from app.auth import bearer_scheme, get_current_user
+from app.database import get_db
+from fastapi.security import HTTPAuthorizationCredentials
+
+
+@pytest.fixture(autouse=True)
+def authenticated_agent_request_override():
+    user = SimpleNamespace(
+        id="test-agent-user",
+        profile=SimpleNamespace(
+            dietary_preference="veg",
+            city="Bengaluru",
+            allergens=[],
+            default_order_budget="500.00",
+        ),
+    )
+    agent_api.app.dependency_overrides[get_current_user] = lambda: user
+    agent_api.app.dependency_overrides[bearer_scheme] = lambda: HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="test-only-agent-token"
+    )
+    yield
+    agent_api.app.dependency_overrides.pop(get_current_user, None)
+    agent_api.app.dependency_overrides.pop(bearer_scheme, None)
 
 
 class CountingModel(BaseChatModel):
@@ -32,7 +57,7 @@ def test_chat_threads_remain_separate_and_checkpointer_closes_on_shutdown(monkey
     database = tmp_path / "api-lifecycle.sqlite3"
     monkeypatch.setattr(agent_api, "CHECKPOINT_DB_PATH", database)
 
-    async def build_test_agent(checkpointer):
+    async def build_test_agent(checkpointer, **kwargs):
         return create_agent(
             model=CountingModel(),
             tools=[],
@@ -87,7 +112,7 @@ def test_chat_rejects_blank_message(monkeypatch, tmp_path):
         tmp_path / "blank-message.sqlite3",
     )
 
-    async def build_test_agent(checkpointer):
+    async def build_test_agent(checkpointer, **kwargs):
         return create_agent(model=CountingModel(), tools=[], checkpointer=checkpointer)
 
     monkeypatch.setattr(agent_api, "build_agent", build_test_agent)
@@ -138,7 +163,7 @@ def test_tool_execution_error_returns_useful_safe_detail(monkeypatch, tmp_path, 
                 ]
             }
 
-    async def build_failed_tool_agent(checkpointer):
+    async def build_failed_tool_agent(checkpointer, **kwargs):
         return FailedToolAgent()
 
     monkeypatch.setattr(agent_api, "build_agent", build_failed_tool_agent)
@@ -179,7 +204,7 @@ def test_cart_removal_tool_error_is_not_misreported_as_network_failure(
                 ]
             }
 
-    async def build_failed_removal_agent(checkpointer):
+    async def build_failed_removal_agent(checkpointer, **kwargs):
         return FailedRemovalAgent()
 
     monkeypatch.setattr(agent_api, "build_agent", build_failed_removal_agent)
@@ -194,6 +219,46 @@ def test_cart_removal_tool_error_is_not_misreported_as_network_failure(
     assert "cart" in detail.lower()
     assert "quantity" in detail.lower()
     assert "could not reach" not in detail.lower()
+
+
+def test_streaming_chat_emits_real_text_and_sanitized_tool_events(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        agent_api, "CHECKPOINT_DB_PATH", tmp_path / "stream-api.sqlite3"
+    )
+    observed = {}
+
+    class StreamingAgent:
+        async def astream_events(self, *args, **kwargs):
+            observed.update(kwargs)
+            yield {"event": "on_tool_start", "name": "search_restaurants", "data": {
+                "input": {"city": "Pune", "private": "must-not-be-shown"},
+            }}
+            yield {"event": "on_tool_end", "name": "search_restaurants", "data": {
+                "output": {"count": 3, "restaurants": []},
+            }}
+            yield {"event": "on_chat_model_stream", "name": "model", "data": {
+                "chunk": AIMessageChunk(content="Found three places."),
+            }}
+
+    async def build_streaming_agent(checkpointer, **kwargs):
+        return StreamingAgent()
+
+    from langchain_core.messages import AIMessageChunk
+    monkeypatch.setattr(agent_api, "build_agent", build_streaming_agent)
+    with TestClient(agent_api.app) as client:
+        response = client.post(
+            "/api/v1/assistant/chat/stream",
+            json={"session_id": "stream_session", "message": "Find places"},
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: tool_start" in response.text
+    assert '"summary": "city: Pune"' in response.text
+    assert "must-not-be-shown" not in response.text
+    assert '"status": "completed"' in response.text
+    assert '"text": "Found three places."' in response.text
+    assert "event: done" in response.text
+    assert observed["config"]["configurable"]["thread_id"] == "test-agent-user:stream_session"
 
 
 def test_agent_factory_defaults_mcp_to_commerce_port_8002(monkeypatch):
@@ -212,16 +277,30 @@ def test_agent_factory_defaults_mcp_to_commerce_port_8002(monkeypatch):
 
     monkeypatch.setattr(service, "MultiServerMCPClient", CaptureClient)
 
+    monkeypatch.setenv("ORDEXA_JWT_SECRET", "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq")
+    monkeypatch.setenv("ORDEXA_ACCESS_TOKEN", "fallback-token-is-not-forwarded")
+
     async def build_and_capture():
         async with AsyncSqliteSaver.from_conn_string(":memory:") as checkpointer:
             await checkpointer.setup()
             try:
-                await service.build_agent(checkpointer)
+                await service.build_agent(
+                    checkpointer, access_token="active-request-token"
+                )
             except service.MCPConnectionError:
                 pass
 
     asyncio.run(build_and_capture())
     assert captured["ordexa"]["env"]["ORDEXA_API_BASE_URL"] == "http://127.0.0.1:8002"
+    assert captured["ordexa"]["env"]["ORDEXA_ACCESS_TOKEN"] == "active-request-token"
+    assert len(captured["ordexa"]["env"]["ORDEXA_JWT_SECRET"]) >= 32
+
+
+def test_agent_system_prompt_requires_unavailable_eta_clarification():
+    from agent_api.service import SYSTEM_PROMPT
+
+    assert "eta_available=false" in SYSTEM_PROMPT
+    assert "never infer" in SYSTEM_PROMPT
 
 
 def test_agent_failure_logs_redacted_traceback_and_returns_safe_detail(
@@ -239,7 +318,7 @@ def test_agent_failure_logs_redacted_traceback_and_returns_safe_detail(
         async def ainvoke(self, *args, **kwargs):
             raise RuntimeError(f"upstream failed with {secret}")
 
-    async def build_broken_agent(checkpointer):
+    async def build_broken_agent(checkpointer, **kwargs):
         return BrokenAgent()
 
     monkeypatch.setattr(agent_api, "build_agent", build_broken_agent)
@@ -339,3 +418,85 @@ def test_sqlite_checkpoint_persists_across_saver_and_agent_restart(tmp_path):
     with sqlite3.connect(database) as connection:
         integrity = connection.execute("PRAGMA quick_check").fetchone()[0]
     assert integrity == "ok"
+
+
+def test_agent_requires_bearer_auth_and_isolates_same_session_id(
+    monkeypatch, tmp_path, test_database
+):
+    monkeypatch.setenv("ORDEXA_JWT_SECRET", "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq")
+    monkeypatch.setattr(
+        agent_api, "CHECKPOINT_DB_PATH", tmp_path / "two-user-sessions.sqlite3"
+    )
+    agent_api.app.dependency_overrides.pop(get_current_user, None)
+    agent_api.app.dependency_overrides.pop(bearer_scheme, None)
+    session_factory = test_database["session_factory"]
+
+    def override_agent_db():
+        session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    agent_api.app.dependency_overrides[get_db] = override_agent_db
+
+    from app.main import app as commerce_app
+
+    with TestClient(commerce_app) as commerce:
+        users = []
+        for email in ("thread-a@example.test", "thread-b@example.test"):
+            response = commerce.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "Session Test User",
+                    "email": email,
+                    "password": "StrongPass123",
+                    "delivery_address": "123 Test Street",
+                    "city": "Bengaluru",
+                },
+            )
+            assert response.status_code == 201
+            users.append(response.json())
+
+    forwarded = []
+
+    async def build_test_agent(checkpointer, access_token=None, **kwargs):
+        if access_token:
+            forwarded.append(access_token)
+        return create_agent(
+            model=CountingModel(), tools=[], checkpointer=checkpointer,
+            system_prompt="Count the user messages in this thread.",
+        )
+
+    monkeypatch.setattr(agent_api, "build_agent", build_test_agent)
+    with TestClient(agent_api.app) as client:
+        missing = client.post(
+            "/api/v1/assistant/chat", json={"session_id": "same", "message": "Hi"}
+        )
+        invalid = client.post(
+            "/api/v1/assistant/chat",
+            headers={"Authorization": "Bearer malformed"},
+            json={"session_id": "same", "message": "Hi"},
+        )
+        replies = []
+        for user in users:
+            replies.append(client.post(
+                "/api/v1/assistant/chat",
+                headers={"Authorization": f"Bearer {user['access_token']}"},
+                json={"session_id": "same", "message": "Hello"},
+            ))
+        first_again = client.post(
+            "/api/v1/assistant/chat",
+            headers={"Authorization": f"Bearer {users[0]['access_token']}"},
+            json={"session_id": "same", "message": "Again"},
+        )
+    assert missing.status_code == invalid.status_code == 401
+    assert [response.status_code for response in replies] == [200, 200]
+    assert [response.json()["reply"] for response in replies] == [
+        "I can see 1 user message(s).", "I can see 1 user message(s)."
+    ]
+    assert first_again.json()["reply"] == "I can see 2 user message(s)."
+    assert forwarded == [
+        user["access_token"] for user in users
+    ] + [users[0]["access_token"]]
+    agent_api.app.dependency_overrides.pop(get_db, None)

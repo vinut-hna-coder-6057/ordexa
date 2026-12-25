@@ -1,9 +1,12 @@
 import asyncio
 import json
+import os
 import socket
+import subprocess
 from pathlib import Path
 
 import uvicorn
+import httpx
 from httpx import AsyncClient
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
@@ -11,6 +14,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from app.database import get_db
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -55,6 +59,7 @@ class GuidedToolModel(BaseChatModel):
             "get_menu",
             "add_to_cart",
             "view_cart",
+            "remove_from_cart",
             "preview_order",
             "place_order",
             "track_order",
@@ -69,8 +74,9 @@ class GuidedToolModel(BaseChatModel):
             args = {
                 "search_restaurants": {"city": "Bengaluru", "min_rating": 4, "open_only": True},
                 "get_menu": {"restaurant_id": "R001"},
-                "add_to_cart": {"dish_id": "D0001", "quantity": 1},
+                "add_to_cart": {"dish_id": "D0001", "quantity": 2},
                 "view_cart": {},
+                "remove_from_cart": {"dish_id": "D0001", "quantity": 1},
                 "preview_order": {"delivery_address": "123 Local Test Street, Bengaluru"},
             }.get(next_tool)
 
@@ -89,7 +95,7 @@ class GuidedToolModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=response)])
 
 
-def test_all_mcp_tools_execute_against_local_commerce_api(monkeypatch):
+def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeypatch):
     assert MCP_PYTHON.is_file(), "Create backend/.venv-mcp first"
 
     with socket.socket() as probe:
@@ -98,6 +104,19 @@ def test_all_mcp_tools_execute_against_local_commerce_api(monkeypatch):
 
     api_url = f"http://127.0.0.1:{port}"
     monkeypatch.setenv("ORDEXA_API_BASE_URL", api_url)
+    monkeypatch.setenv("ORDEXA_JWT_SECRET", "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq")
+
+    factory = test_database["session_factory"]
+
+    def override_test_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    from app.main import app as commerce_app
+    commerce_app.dependency_overrides[get_db] = override_test_db
 
     async def exercise_tools():
         server = uvicorn.Server(
@@ -118,6 +137,12 @@ def test_all_mcp_tools_execute_against_local_commerce_api(monkeypatch):
                     await asyncio.sleep(0.05)
                 assert server.started, "Local Commerce API did not start"
                 assert (await http.get(f"{api_url}/api/v1/health")).status_code == 200
+                token_response = await http.post(
+                    f"{api_url}/api/eval/token",
+                    json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+                )
+                assert token_response.status_code == 200, token_response.text
+                access_token = token_response.json()["token"]
 
             client = MultiServerMCPClient(
                 {
@@ -125,7 +150,11 @@ def test_all_mcp_tools_execute_against_local_commerce_api(monkeypatch):
                         "transport": "stdio",
                         "command": str(MCP_PYTHON),
                         "args": ["-u", str(MCP_SERVER)],
-                        "env": {"ORDEXA_API_BASE_URL": api_url},
+                        "env": {
+                            "ORDEXA_API_BASE_URL": api_url,
+                            "ORDEXA_ACCESS_TOKEN": access_token,
+                            "ORDEXA_JWT_SECRET": "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq",
+                        },
                     }
                 }
             )
@@ -150,34 +179,86 @@ def test_all_mcp_tools_execute_against_local_commerce_api(monkeypatch):
             )
             assert any(row["id"] == "R021" for row in late_page_search["restaurants"])
 
-            async with AsyncSqliteSaver.from_conn_string(":memory:") as checkpointer:
-                await checkpointer.setup()
-                agent = create_agent(
-                    model=GuidedToolModel(),
-                    tools=list(tools.values()),
-                    system_prompt="Follow the test model's tool calls exactly.",
-                    checkpointer=checkpointer,
+            found = _payload(await tools["search_restaurants"].ainvoke(
+                {"city": "Bengaluru", "min_rating": 4, "open_only": True}
+            ))
+            assert found["count"] > 0
+            menu = _payload(await tools["get_menu"].ainvoke({"restaurant_id": "R001"}))
+            assert menu["total"] == 25
+            blocked = _payload(await tools["add_to_cart"].ainvoke({"dish_id": "D0010", "quantity": 1}))
+            assert blocked["status"] == "error"
+            assert blocked["code"] == "allergen_restriction"
+            assert "conflicts with an allergy" in blocked["error"]
+            added = _payload(await tools["add_to_cart"].ainvoke({"dish_id": "D0001", "quantity": 2}))
+            assert added["item_count"] == 2
+            cart = _payload(await tools["view_cart"].ainvoke({}))
+            assert cart["item_count"] == 2
+            removed = _payload(await tools["remove_from_cart"].ainvoke({"dish_id": "D0001", "quantity": 1}))
+            assert removed["item_count"] == 1
+            preview_payload = _payload(await tools["preview_order"].ainvoke(
+                {"delivery_address": "123 Local Test Street, Bengaluru"}
+            ))
+            assert preview_payload["eta_available"] is False
+            assert preview_payload["eta_minutes"] is None
+            assert preview_payload["requires_budget_ack"] is False
+
+            unapproved = _payload(await tools["place_order"].ainvoke(
+                {"confirmation_id": preview_payload["confirmation_id"]}
+            ))
+            assert unapproved["status"] == "error"
+            assert "not been explicitly approved" in unapproved["error"]
+
+            # Approval is an authenticated checkout action outside the agent's
+            # tool set. MCP can place only after that independently recorded act.
+            async with AsyncClient() as http:
+                explicit = await http.post(
+                    f"{api_url}/api/v1/orders/approval",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    json={"confirmation_id": preview_payload["confirmation_id"]},
                 )
-                result = await agent.ainvoke(
-                    {"messages": [{"role": "user", "content": "Run the local test workflow."}]},
-                    config={"configurable": {"thread_id": "local-mcp-test"}},
-                )
-                used_tools = [message.name for message in result["messages"] if isinstance(message, ToolMessage)]
-                assert used_tools == [
-                    "search_restaurants",
-                    "get_menu",
-                    "add_to_cart",
-                    "view_cart",
-                    "remove_from_cart",
-                    "preview_order",
-                    "place_order",
-                    "track_order",
-                    "cancel_order",
-                ]
-                assert result["messages"][-1].content == "Local integration completed."
+            assert explicit.status_code == 200, explicit.text
+            placed = _payload(await tools["place_order"].ainvoke(
+                {"confirmation_id": preview_payload["confirmation_id"]}
+            ))
+            tracked = _payload(await tools["track_order"].ainvoke({"order_id": placed["order_id"]}))
+            assert tracked["status"] == "placed"
+            cancelled = _payload(await tools["cancel_order"].ainvoke({"order_id": placed["order_id"]}))
+            assert cancelled["status"] == "cancelled"
 
         finally:
             server.should_exit = True
             await server_task
+            commerce_app.dependency_overrides.pop(get_db, None)
 
     asyncio.run(exercise_tools())
+
+
+def test_mcp_request_token_overrides_fallback_and_invalid_token_is_rejected():
+    code = (
+        "from app.security import create_access_token; "
+        "from mcp_server import server; import os,jwt; "
+        "active=create_access_token('active-user'); "
+        "fallback=create_access_token('fallback-user'); "
+        "os.environ['ORDEXA_ACCESS_TOKEN']=fallback; "
+        "marker=server._request_access_token.set(active); "
+        "assert server._commerce_headers()['Authorization']=='Bearer '+active; "
+        "server._request_access_token.reset(marker); "
+        "assert server._commerce_headers()['Authorization']=='Bearer '+fallback; "
+        "os.environ['ORDEXA_ACCESS_TOKEN']='malformed'; "
+        "marker=server._request_access_token.set(None); failed=False; "
+        "exec('try:\\n server._commerce_headers()\\nexcept jwt.InvalidTokenError:\\n failed=True'); "
+        "server._request_access_token.reset(marker); assert failed"
+    )
+    result = subprocess.run(
+        [str(MCP_PYTHON), "-B", "-c", code],
+        cwd=str(BACKEND_DIR),
+        env={
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "ORDEXA_JWT_SECRET": "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0

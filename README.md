@@ -62,6 +62,12 @@ Ordexa connects conversational AI with food commerce operations through MCP.
 - Controlled execution of order-related actions.
 - Reliable handling of commerce workflows.
 
+## Commerce Restrictions and Order Approval
+
+Commerce reads the signed-in user's dietary preference, allergen list and configured order budget from the stored profile. Vegetarian carts allow only `veg`; eggetarian carts allow `veg` and `egg`; non-vegetarian carts allow all three dataset values; Jain carts require `veg` and `jain_friendly=true`. Missing or malformed dish allergen metadata is rejected rather than treated as safe.
+
+Order totals are recalculated from catalog prices and cart quantities. Orders above the profile budget remain available only after the user approves the exact preview and separately acknowledges its exact total. Orders above ₹2,000 require a separate acknowledgement even when they are within budget. Approvals and acknowledgements are stored against the authenticated user and one expiring preview; cart, price, restaurant or relevant profile changes make that approval unusable. Chat text and MCP tool calls cannot record approval. The authenticated checkout UI records approval, acknowledgements and final placement through Commerce endpoints.
+
 ## 🎯 Vision
 
 Ordexa aims to make everyday commerce more accessible through conversational AI.

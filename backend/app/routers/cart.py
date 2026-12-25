@@ -7,6 +7,8 @@ from app.schemas.cart import (
 )
 
 from app.services import cart_service
+from app.services.order_policy import PolicyViolation
+from app.auth import CurrentUser, DatabaseSession
 
 
 router = APIRouter(
@@ -20,9 +22,11 @@ router = APIRouter(
     response_model=CartResponse,
     status_code=status.HTTP_200_OK
 )
-def add_cart_item(request: CartItemAdd):
+def add_cart_item(request: CartItemAdd, user: CurrentUser, db: DatabaseSession):
     try:
         return cart_service.add_item(
+            db,
+            user.id,
             request.dish_id,
             request.quantity
         )
@@ -32,6 +36,9 @@ def add_cart_item(request: CartItemAdd):
             status_code=404,
             detail=str(error)
         )
+
+    except PolicyViolation as error:
+        raise HTTPException(status_code=400, detail={"code": error.code, "message": str(error)})
 
     except ValueError as error:
         raise HTTPException(
@@ -44,8 +51,8 @@ def add_cart_item(request: CartItemAdd):
     "",
     response_model=CartResponse
 )
-def view_cart():
-    return cart_service.get_cart()
+def view_cart(user: CurrentUser, db: DatabaseSession):
+    return cart_service.get_cart(db, user.id)
 
 
 @router.patch(
@@ -54,10 +61,14 @@ def view_cart():
 )
 def update_cart_item(
     dish_id: str,
-    request: CartItemUpdate
+    request: CartItemUpdate,
+    user: CurrentUser,
+    db: DatabaseSession,
 ):
     try:
         return cart_service.update_item(
+            db,
+            user.id,
             dish_id,
             request.quantity
         )
@@ -67,6 +78,9 @@ def update_cart_item(
             status_code=404,
             detail=str(error)
         )
+
+    except PolicyViolation as error:
+        raise HTTPException(status_code=400, detail={"code": error.code, "message": str(error)})
 
     except ValueError as error:
         raise HTTPException(
@@ -79,9 +93,9 @@ def update_cart_item(
     "/items/{dish_id}",
     response_model=CartResponse
 )
-def delete_cart_item(dish_id: str):
+def delete_cart_item(dish_id: str, user: CurrentUser, db: DatabaseSession):
     try:
-        return cart_service.remove_item(dish_id)
+        return cart_service.remove_item(db, user.id, dish_id)
 
     except LookupError as error:
         raise HTTPException(
@@ -94,5 +108,5 @@ def delete_cart_item(dish_id: str):
     "",
     response_model=CartResponse
 )
-def delete_cart():
-    return cart_service.clear_cart()
+def delete_cart(user: CurrentUser, db: DatabaseSession):
+    return cart_service.clear_cart(db, user.id)

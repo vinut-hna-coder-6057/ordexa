@@ -7,10 +7,15 @@ import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.responses import StreamingResponse
+import json
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from fastapi.security import HTTPAuthorizationCredentials
+
+from app.auth import bearer_scheme, get_current_user
 
 from agent_api.schemas import ChatRequest, ChatResponse
 from agent_api.service import (
@@ -126,6 +131,110 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+def _safe_tool_summary(name: str, value, *, arguments: bool = False) -> str:
+    """Build a short display summary without forwarding raw tool payloads."""
+    if arguments:
+        safe = {
+            "search_restaurants": ("city", "cuisine", "min_rating", "open_only", "max_price_band"),
+            "get_menu": ("restaurant_id",),
+            "add_to_cart": ("dish_id", "quantity"),
+            "remove_from_cart": ("dish_id", "quantity", "remove_all"),
+            "preview_order": ("delivery_latitude", "delivery_longitude"),
+            "place_order": (),
+            "track_order": (),
+            "cancel_order": (),
+            "view_cart": (),
+        }.get(name, ())
+        details = [f"{key}: {value[key]}" for key in safe if key in value and value[key] not in (None, "")]
+        return ", ".join(details) or "Request sent"
+    try:
+        data = json.loads(value) if isinstance(value, str) else value
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        if data.get("status") == "error":
+            known = {
+                "dietary_restriction": "This dish does not match your dietary preference.",
+                "allergen_restriction": "This dish conflicts with an allergy in your profile.",
+                "dish_allergen_data_invalid": "This dish’s allergen information is unavailable, so it cannot be added safely.",
+                "dish_diet_data_invalid": "This dish’s dietary information is unavailable, so it cannot be added safely.",
+            }
+            return known.get(data.get("code"), "Commerce rejected this action.")
+        if name == "search_restaurants":
+            return f"Found {data.get('count', len(data.get('restaurants', [])))} restaurants"
+        if name == "get_menu":
+            return f"Loaded {data.get('total', len(data.get('dishes', [])))} menu items"
+        if name in {"view_cart", "add_to_cart", "remove_from_cart"}:
+            if "total" not in data:
+                return "Cart pricing unavailable"
+            if "item_count" not in data:
+                return f"Cart total ₹{data['total']}"
+            return f"Cart has {data['item_count']} items · total ₹{data['total']}"
+        if name == "preview_order":
+            if "total" not in data:
+                return "Preview pricing unavailable"
+            summary = f"Preview total ₹{data['total']}"
+            if data.get("eta_available") is False:
+                return f"{summary} · ETA unavailable"
+            if (
+                data.get("eta_available") is True
+                and data.get("prep_minutes") is not None
+                and data.get("travel_minutes") is not None
+                and data.get("eta_minutes") is not None
+            ):
+                summary += (
+                    f" · prep {data['prep_minutes']} min"
+                    f" · travel {data['travel_minutes']} min"
+                    f" · estimated total ETA {data['eta_minutes']} minutes"
+                )
+            else:
+                summary += " · ETA unavailable"
+            return summary
+        if name == "place_order":
+            status = data.get("status")
+            if not status:
+                return "Placement result unavailable"
+            if status == "placed":
+                return f"Order placed · status {status}"
+            return f"Placement status: {status}"
+        if name == "track_order":
+            status = data.get("status")
+            return f"Order status: {status}" if status else "Order status unavailable"
+        if name == "cancel_order":
+            status = data.get("status")
+            if not status:
+                return "Cancellation result unavailable"
+            if status == "cancelled":
+                return "Order cancelled"
+            return f"Order status: {status}"
+        return "Completed"
+    return "Completed"
+
+
+def _sse(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+def _safe_commerce_validation(content) -> str | None:
+    text = content if isinstance(content, str) else str(content)
+    known_messages = (
+        "This dish does not match your dietary preference.",
+        "This dish is not marked Jain-friendly.",
+        "This dish conflicts with an allergy in your profile.",
+        "This dish’s dietary information is unavailable, so it cannot be added safely.",
+        "This dish’s allergen information is unavailable, so it cannot be added safely.",
+        "Your allergy preferences could not be verified. Update your profile before ordering.",
+        "Your dietary preference could not be verified. Update your profile before ordering.",
+        "This preview has not been explicitly approved by you.",
+        "A separate acknowledgement of the exact over-budget total is required.",
+        "A separate acknowledgement of the exact total above ₹2,000 is required.",
+        "Your profile preferences or budget changed. Create a fresh preview.",
+        "Your cart has changed. Please preview your order again.",
+        "Menu prices or details changed. Create a fresh preview.",
+    )
+    return next((message for message in known_messages if message in text), None)
+
 # Allow the local Vite development server to call the Agent API directly.
 app.add_middleware(
     CORSMiddleware,
@@ -136,7 +245,7 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -167,11 +276,11 @@ async def health_check(request: Request):
 async def chat(
     payload: ChatRequest,
     request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    user=Depends(get_current_user),
 ):
 
-    agent = request.app.state.agent
-
-    if agent is None:
+    if request.app.state.checkpointer is None or request.app.state.agent is None:
         failure = getattr(request.app.state, "agent_failure", None)
         detail = {
             "gemini_initialization": "Gemini initialization failed.",
@@ -191,10 +300,22 @@ async def chat(
             detail="Message cannot be empty.",
         )
 
-    # Each session ID represents a separate conversation.
+    profile = user.profile
+    agent = await build_agent(
+        request.app.state.checkpointer,
+        access_token=credentials.credentials,
+        profile={
+            "dietary_preference": profile.dietary_preference,
+            "city": profile.city,
+            "allergens": profile.allergens,
+            "default_order_budget": str(profile.default_order_budget),
+        },
+    )
+
+    # Namespace sessions so two users cannot share a LangGraph checkpoint.
     config = {
         "configurable": {
-            "thread_id": payload.session_id
+            "thread_id": f"{user.id}:{payload.session_id}"
         }
     }
 
@@ -222,6 +343,19 @@ async def chat(
         ]
         if tool_errors:
             tool_names = sorted({message.name for message in tool_errors})
+            safe_validation = next(
+                (
+                    detail
+                    for tool_error in tool_errors
+                    if (detail := _safe_commerce_validation(tool_error.content))
+                ),
+                None,
+            )
+            if safe_validation:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "commerce_policy", "message": safe_validation},
+                )
             for tool_error in tool_errors:
                 logger.error(
                     "MCP tool execution failed; tool=%s detail=%s",
@@ -283,10 +417,28 @@ async def chat(
                 "Agent returned no final response."
             )
 
+        call_by_id = {
+            call.get("id"): call.get("args", {})
+            for message in result["messages"]
+            for call in getattr(message, "tool_calls", [])
+            if call.get("id")
+        }
+
         return ChatResponse(
             session_id=payload.session_id,
             reply=reply,
             status="success",
+            tool_calls=[
+                {
+                    "name": message.name,
+                    "status": getattr(message, "status", "success"),
+                    "arguments": call_by_id.get(message.tool_call_id, {}),
+                    "result": message.content,
+                }
+                for message in result["messages"]
+                if getattr(message, "type", None) == "tool"
+            ],
+            usage=None,
         )
 
     except asyncio.TimeoutError:
@@ -333,3 +485,94 @@ async def chat(
             status_code=502,
             detail=detail,
         )
+
+
+@app.post("/api/v1/assistant/chat/stream")
+async def chat_stream(
+    payload: ChatRequest,
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    user=Depends(get_current_user),
+):
+    """Stream actual model text and sanitized MCP tool lifecycle events."""
+    if request.app.state.checkpointer is None or request.app.state.agent is None:
+        raise HTTPException(status_code=503, detail="Ordexa AI agent is currently unavailable.")
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    profile = user.profile
+    agent = await build_agent(
+        request.app.state.checkpointer,
+        access_token=credentials.credentials,
+        profile={
+            "dietary_preference": profile.dietary_preference,
+            "city": profile.city,
+            "allergens": profile.allergens,
+            "default_order_budget": str(profile.default_order_budget),
+        },
+    )
+    config = {"configurable": {"thread_id": f"{user.id}:{payload.session_id}"}}
+
+    async def events():
+        tool_failed = False
+        try:
+            async with asyncio.timeout(120):
+                async for event in agent.astream_events(
+                    {"messages": [{"role": "user", "content": message}]},
+                    config=config,
+                    version="v2",
+                ):
+                    if await request.is_disconnected():
+                        return
+                    kind = event.get("event")
+                    name = event.get("name", "")
+                    data = event.get("data", {})
+                    if kind == "on_tool_start":
+                        yield _sse("tool_start", {
+                            "name": name,
+                            "summary": _safe_tool_summary(name, data.get("input") or {}, arguments=True),
+                        })
+                    elif kind == "on_tool_end":
+                        output = data.get("output")
+                        failed = (
+                            getattr(output, "status", None) == "error"
+                            or isinstance(output, dict) and output.get("status") == "error"
+                        )
+                        if failed:
+                            tool_failed = True
+                        yield _sse("tool_result", {
+                            "name": name,
+                            "status": "failed" if failed else "completed",
+                            "summary": _safe_tool_summary(name, getattr(output, "content", output)),
+                        })
+                    elif kind == "on_tool_error":
+                        tool_failed = True
+                        yield _sse("tool_result", {
+                            "name": name, "status": "failed", "summary": "This action could not be completed.",
+                        })
+                    elif kind == "on_chat_model_stream":
+                        if tool_failed:
+                            continue
+                        chunk = data.get("chunk")
+                        content = getattr(chunk, "content", "")
+                        if isinstance(content, str) and content:
+                            yield _sse("text", {"text": content})
+                        elif isinstance(content, list):
+                            for part in content:
+                                if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+                                    yield _sse("text", {"text": part["text"]})
+            if tool_failed:
+                yield _sse("error", {"message": "A Commerce operation failed. Please retry."})
+            else:
+                yield _sse("done", {"session_id": payload.session_id})
+        except asyncio.TimeoutError:
+            yield _sse("error", {"message": "The assistant took too long to respond."})
+        except Exception as error:
+            logger.error("Streaming agent execution failed (%s): %s", type(error).__name__, _safe_error_message(error))
+            yield _sse("error", {"message": "The assistant could not complete this response."})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )

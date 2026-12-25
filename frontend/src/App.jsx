@@ -4,9 +4,27 @@ import Sidebar from './components/Sidebar'
 import ChatPage from './pages/ChatPage'
 import CommerceGuidePage from './pages/CommerceGuidePage'
 import { useConversations } from './hooks/useConversations'
+import { AuthProvider, useAuth } from './hooks/AuthContext'
+import AuthPage from './pages/AuthPage'
+import ProfilePage from './pages/ProfilePage'
+import CartPanel from './components/CartPanel'
+import CartPage from './pages/CartPage'
+import CheckoutPage from './pages/CheckoutPage'
+import OrdersPage from './pages/OrdersPage'
+import OrderDetailPage from './pages/OrderDetailPage'
 
 function Workspace() {
-  const state = useConversations()
+  const auth = useAuth()
+  if (auth.loading) return <main className="auth-loading">Checking your session…</main>
+  if (!auth.user) return <Routes>
+    <Route path="/register" element={<AuthPage mode="register" />} />
+    <Route path="*" element={<AuthPage mode="login" />} />
+  </Routes>
+  return <AuthenticatedWorkspace key={auth.user.id} user={auth.user} logout={auth.logout} />
+}
+
+function AuthenticatedWorkspace({ user, logout }) {
+  const state = useConversations(user.id)
   const [menuOpen, setMenuOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
@@ -20,15 +38,19 @@ function Workspace() {
   }, [location.state, navigate])
 
   return <div className="app-shell">
-    <Sidebar conversations={state.conversations} selectedId={state.selectedId} onNewChat={() => { state.createConversation(); navigate('/') }} onSelect={state.selectConversation} open={menuOpen} onClose={() => setMenuOpen(false)} />
+    <Sidebar conversations={state.conversations} selectedId={state.selectedId} onNewChat={() => { state.createConversation(); navigate('/') }} onSelect={state.selectConversation} open={menuOpen} onClose={() => setMenuOpen(false)} user={user} onLogout={() => { logout(); navigate('/login', { replace: true }) }} />
     <Routes>
       <Route path="/" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} initialPrompt={pendingPrompt} />} />
       <Route path="/restaurants" element={<CommerceGuidePage type="restaurants" onOpenMenu={() => setMenuOpen(true)} />} />
-      <Route path="/cart" element={<CommerceGuidePage type="cart" onOpenMenu={() => setMenuOpen(true)} />} />
-      <Route path="/orders" element={<CommerceGuidePage type="orders" onOpenMenu={() => setMenuOpen(true)} />} />
+      <Route path="/cart" element={<CartPage />} />
+      <Route path="/checkout" element={<CheckoutPage />} />
+      <Route path="/orders" element={<OrdersPage />} />
+      <Route path="/orders/:orderId" element={<OrderDetailPage />} />
+      <Route path="/profile" element={<ProfilePage />} />
       <Route path="*" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} />} />
     </Routes>
+    <CartPanel />
   </div>
 }
 
-export default function App() { return <BrowserRouter><Workspace /></BrowserRouter> }
+export default function App() { return <BrowserRouter><AuthProvider><Workspace /></AuthProvider></BrowserRouter> }
