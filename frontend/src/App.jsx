@@ -40,16 +40,16 @@ function AuthenticatedWorkspace({ user, logout }) {
   return <div className="app-shell">
     <Sidebar conversations={state.conversations} selectedId={state.selectedId} onNewChat={() => { state.createConversation(); navigate('/') }} onSelect={state.selectConversation} open={menuOpen} onClose={() => setMenuOpen(false)} user={user} onLogout={() => { logout(); navigate('/login', { replace: true }) }} />
     <Routes>
-      <Route path="/" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} initialPrompt={pendingPrompt} />} />
-      <Route path="/restaurants" element={<CommerceGuidePage type="restaurants" onOpenMenu={() => setMenuOpen(true)} />} />
-      <Route path="/cart" element={<CartPage />} />
-      <Route path="/checkout" element={<CheckoutPage />} />
-      <Route path="/orders" element={<OrdersPage />} />
-      <Route path="/orders/:orderId" element={<OrderDetailPage />} />
-      <Route path="/profile" element={<ProfilePage />} />
-      <Route path="*" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} />} />
+      <Route path="/" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} initialPrompt={pendingPrompt} />} />
+      <Route path="/restaurants" element={<CommerceGuidePage type="restaurants" onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="/cart" element={<CartPage onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="/checkout" element={<CheckoutPage onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="/orders" element={<OrdersPage onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="/orders/:orderId" element={<OrderDetailPage onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="/profile" element={<ProfilePage onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
+      <Route path="*" element={<ChatPage conversation={state.activeConversation} createConversation={state.createConversation} appendMessage={state.appendMessage} onOpenMenu={() => setMenuOpen(true)} menuOpen={menuOpen} />} />
     </Routes>
-    <CartPanel />
+    <CartPanel chatActive={location.pathname === '/'} />
   </div>
 }
 

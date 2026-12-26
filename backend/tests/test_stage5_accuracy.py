@@ -102,6 +102,8 @@ def test_agent_profile_rules_cover_diet_conflicts_search_context_and_cart_proof(
     assert "near me" in prompt and "never claim precise proximity" in prompt
     assert "price band is only a broad catalogue label" in prompt
     assert "verify the authoritative cart result" in prompt
+    assert "use the authenticated customer's saved delivery address" in prompt
+    assert "omit delivery_address so commerce can resolve it" in prompt
     assert "none recorded in this profile" not in prompt
 
     no_allergen_preferences = " ".join(_profile_prompt({
@@ -138,13 +140,56 @@ def test_agent_uses_cart_dish_id_for_unambiguous_quantity_change():
 
 def test_address_and_allergen_prompt_requires_clarification_and_precise_wording():
     prompt = " ".join(SYSTEM_PROMPT.casefold().split())
-    assert "a city name by itself is not a complete address" in prompt
+    assert "if no saved address is available, ask for a complete street or locality address" in prompt
+    assert "if the customer gives an incomplete alternate destination" in prompt
     assert "do not call preview_order or modify the cart while clarifying" in prompt
     assert "missing or invalid coordinates mean eta unavailable" in prompt
     assert "explicitly empty array means the catalog declares no known allergens" in prompt
     assert "does not guarantee the dish is allergen-free or safe from cross-contact" in prompt
     assert "missing, null, or malformed allergen metadata is unknown" in prompt
     assert "never call it safe, peanut-free" in prompt
+
+
+def test_recommendations_apply_request_budget_without_changing_profile_budget():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "apply a budget the customer states in the current request to this request only" in prompt
+    assert "do not change their saved profile budget" in prompt
+    assert "do not present a dish above the requested per-item limit as a suitable option" in prompt
+    assert "calculate the proposed item subtotal as unit price multiplied by quantity" in prompt
+    assert "only quote the actual total after commerce returns it" in prompt
+    assert "never silently raise a budget" in prompt
+
+
+def test_strict_allergen_alternatives_require_inspected_authoritative_menu_data():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "inspect the actual menu metadata before recommending a dish or an alternative" in prompt
+    assert "not proof that a dish is allergen-free or safe from cross-contact" in prompt
+    assert "if the metadata is absent, malformed, or does not let you verify the restriction" in prompt
+    assert "never describe uninspected fish, chicken, or other alternatives" in prompt
+
+
+def test_diet_and_jain_recommendations_require_distinct_menu_fields():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "use veg_type for vegetarian classification" in prompt
+    assert "require jain_friendly=true for jain recommendations" in prompt
+    assert "never infer either classification from a dish name, restaurant cuisine, or the other classification" in prompt
+    assert "if required fields are unknown" in prompt
+
+
+def test_vague_request_requires_preference_clarification_before_search_or_cart_change():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "does not identify a meaningful food preference, cuisine, dish" in prompt
+    assert "ask one concise question" in prompt
+    assert "before searching menus or changing the cart" in prompt
+    assert "a question that merely asks whether to add already-selected items is not clarification" in prompt
+    assert "do not ask for preferences already stated" in prompt
+
+
+def test_agent_does_not_invent_missing_menu_facts_or_dish_availability():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "this catalog has no per-dish availability field" in prompt
+    assert "do not invent ingredients, portion sizes, discounts, availability" in prompt
+    assert "say it is unavailable or unverified" in prompt
 
 
 def test_incomplete_city_address_is_a_clarification_not_a_tool_failure_summary():
@@ -182,6 +227,14 @@ def test_agent_requests_profile_change_confirmation_without_mutating_saved_profi
     assert "restaurant cuisine labels do not establish the dietary type" in prompt
     assert "inspect menu dish metadata" in prompt
     assert "do not repeat the same refusal" in prompt
+
+
+def test_recommendation_checkout_flow_still_requires_preview_and_ui_confirmation():
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert "before placing an order, preview it and obtain explicit customer confirmation" in prompt
+    assert "only the authenticated checkout ui can record approval" in prompt
+    assert "do not call place_order from chat" in prompt
+    assert "confirmation id returned by preview_order" in prompt
 
 
 def test_explicit_nonveg_profile_update_allows_only_after_saved_profile_changes(
@@ -546,3 +599,42 @@ def test_two_users_keep_cart_totals_order_history_and_profiles_separate(
     assert update.status_code == 200
     assert commerce_client.get("/api/v1/users/me", headers=headers_a).json()["city"] == "Chennai"
     assert commerce_client.get("/api/v1/users/me", headers=headers_b).json()["city"] == "Pune"
+
+
+@pytest.mark.parametrize(
+    ("intent_id", "expected_rule"),
+    [
+        (4, "do not call any tool for a vague food request"),
+        (11, "if that cart is empty, say it is empty"),
+        (18, 'for a request such as "make it two"'),
+        (25, "do not start a restaurant search or offer generic suggestions"),
+        (32, "ask one specific question about what they want to add"),
+        (39, "before searching, retrieving menus, or changing the cart"),
+    ],
+)
+def test_failed_clarification_intents_have_specific_no_guessing_contract(
+    intent_id, expected_rule
+):
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert expected_rule in prompt, f"clarification intent {intent_id} regressed"
+    assert "otherwise ask which dish and quantity they mean" in prompt
+
+
+@pytest.mark.parametrize(
+    ("intent_id", "expected_rule"),
+    [
+        (3, "a named alternative must be an exact dish present"),
+        (10, "if the field is missing, null, malformed, or otherwise incomplete"),
+        (12, "check that exact dish's allergens array"),
+        (19, "say you cannot verify an alternative and do not guess"),
+        (26, "if a restricted allergen is declared, do not recommend that dish"),
+        (33, "never supports an allergen-safe guarantee"),
+        (40, "say commerce blocked an item only after an add_to_cart tool result"),
+    ],
+)
+def test_failed_allergen_alternative_intents_require_menu_evidence(
+    intent_id, expected_rule
+):
+    prompt = " ".join(SYSTEM_PROMPT.casefold().split())
+    assert expected_rule in prompt, f"allergen intent {intent_id} regressed"
+    assert "a successful get_menu result available in this conversation" in prompt

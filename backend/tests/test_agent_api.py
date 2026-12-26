@@ -24,6 +24,7 @@ def authenticated_agent_request_override():
     user = SimpleNamespace(
         id="test-agent-user",
         profile=SimpleNamespace(
+            delivery_address="123 Saved Test Street, Bengaluru",
             dietary_preference="veg",
             city="Bengaluru",
             allergens=[],
@@ -124,6 +125,38 @@ def test_chat_rejects_blank_message(monkeypatch, tmp_path):
         )
 
     assert response.status_code == 400
+
+
+def test_chat_passes_address_availability_without_exposing_address_to_agent_context(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        agent_api, "CHECKPOINT_DB_PATH", tmp_path / "saved-address-context.sqlite3"
+    )
+    observed = {}
+
+    class CapturingAgent:
+        async def ainvoke(self, input_value, config):
+            observed["message"] = input_value["messages"][0]["content"]
+            return {"messages": [HumanMessage(content=observed["message"]), AIMessage(content="Ready.")]}
+
+    async def build_capturing_agent(checkpointer, **kwargs):
+        if "profile" in kwargs:
+            observed["profile"] = kwargs["profile"]
+        return CapturingAgent()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_capturing_agent)
+    with TestClient(agent_api.app) as client:
+        response = client.post(
+            "/api/v1/assistant/chat",
+            json={"session_id": "saved_address_context", "message": "Preview my cart"},
+        )
+
+    assert response.status_code == 200
+    assert observed["message"] == "Preview my cart"
+    assert observed["profile"]["delivery_address_available"] is True
+    assert "delivery_address" not in observed["profile"]
+    assert "123 Saved Test Street" not in str(observed["profile"])
 
 
 def test_agent_factory_discovers_and_wires_all_mcp_tools(monkeypatch):

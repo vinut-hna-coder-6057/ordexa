@@ -14,7 +14,7 @@ export default function Sidebar({ conversations, selectedId, onNewChat, onSelect
     {open && <button className="mobile-scrim" aria-label="Close navigation" onClick={onClose} />}
     <aside className={`sidebar ${open ? 'sidebar-open' : ''}`}>
       <div className="brand"><div className="brand-mark">O</div><span>ordexa</span><button className="mobile-close icon-button" aria-label="Close navigation" onClick={onClose}><X size={19} /></button></div>
-      <button className="new-chat" onClick={() => { onNewChat(); onClose() }}><Plus size={17} /> New chat</button>
+      <button className="new-chat" type="button" onClick={() => { onNewChat(); onClose() }}><Plus size={17} /> New chat</button>
       <nav className="nav-links" aria-label="Main navigation">{links.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end={to === '/'} onClick={onClose} className={({ isActive }) => `nav-link ${isActive ? 'nav-active' : ''}`}><Icon size={17} />{label}</NavLink>)}</nav>
       <div className="history-heading">Recent conversations</div>
       <div className="history-list">{conversations.length ? conversations.map((item) => <button key={item.id} className={`history-item ${item.id === selectedId ? 'history-selected' : ''}`} onClick={() => { onSelect(item.id); onClose() }} title={item.title}><MessageSquare size={15} /><span>{item.title}</span></button>) : <div className="history-empty">Your conversations will appear here.</div>}</div>

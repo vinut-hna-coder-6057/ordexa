@@ -245,6 +245,7 @@ def test_evaluation_tokens_create_independent_persisted_users(commerce_client):
     assert first_profile["dietary_preference"] == "veg"
     assert first_profile["allergens"] == ["peanuts", "shellfish"]
     assert first_profile["city"] == "Hyderabad"
+    assert first_profile["delivery_address"] == "1 Evaluation Test Street, Hyderabad"
     assert first_profile["default_order_budget"] == "500.00"
     first_headers = {"Authorization": f"Bearer {first.json()['token']}"}
     second_headers = {"Authorization": f"Bearer {second.json()['token']}"}

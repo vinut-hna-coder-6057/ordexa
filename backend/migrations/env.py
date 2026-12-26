@@ -4,16 +4,30 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.database import Base, DEFAULT_DATABASE_URL
+from app.config import (
+    initialize_sqlite_parent,
+    production_mode,
+    validate_production_database_url,
+)
+from app.database import Base, DEFAULT_DATABASE_URL, EVALUATION_MODE
+from app.evaluation.storage import resolve_database_url
 from app import models  # noqa: F401
 
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
+configured_url = resolve_database_url(
+    os.getenv("ORDEXA_DATABASE_URL"),
+    DEFAULT_DATABASE_URL,
+    evaluation_mode=EVALUATION_MODE,
+)
+if production_mode():
+    validate_production_database_url(configured_url)
+initialize_sqlite_parent(configured_url)
 config.set_main_option(
     "sqlalchemy.url",
-    os.getenv("ORDEXA_DATABASE_URL", DEFAULT_DATABASE_URL).replace("%", "%%"),
+    configured_url.replace("%", "%%"),
 )
 target_metadata = Base.metadata
 

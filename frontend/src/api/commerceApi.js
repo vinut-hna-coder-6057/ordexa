@@ -52,6 +52,10 @@ export function getCommerceError(error) {
   return 'The request could not be completed. Check the entered details and retry.'
 }
 
+export function mutationOutcomeUnknown(error) {
+  return !error?.response || error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK' || error.response.status >= 500
+}
+
 export const getCart = async () => (await commerceApi.get('/api/v1/cart')).data
 export const updateCartQuantity = async (dishId, quantity) => (
   await commerceApi.patch(`/api/v1/cart/items/${encodeURIComponent(dishId)}`, { quantity })

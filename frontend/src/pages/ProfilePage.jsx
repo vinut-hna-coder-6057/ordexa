@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Save } from 'lucide-react'
+import { ArrowLeft, Menu, Save } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { getCommerceError } from '../api/commerceApi'
 import { useAuth } from '../hooks/AuthContext'
 
-export default function ProfilePage() {
+export default function ProfilePage({ onOpenMenu, menuOpen = false }) {
   const { user, updateProfile } = useAuth()
   const [form, setForm] = useState(null)
   const [notice, setNotice] = useState('')
@@ -39,7 +39,7 @@ export default function ProfilePage() {
   }
 
   return <main className="main-panel">
-    <header className="topbar"><Link className="back-link" to="/"><ArrowLeft size={17} /> Back to chat</Link><div className="topbar-title">Profile settings</div></header>
+    <header className="topbar"><button className="mobile-menu icon-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={onOpenMenu}><Menu size={21}/></button><Link className="back-link" to="/"><ArrowLeft size={17} /> Back to chat</Link><div className="topbar-title">Profile settings</div></header>
     <section className="profile-content"><div className="eyebrow">YOUR ACCOUNT</div><h1>Profile and preferences</h1><p>These preferences help Ordexa tailor food suggestions and order previews.</p>
       {notice && <div className="success-banner" role="status">{notice}</div>}{error && <div className="error-banner" role="alert">{error}</div>}
       <form className="profile-form" onSubmit={submit}>

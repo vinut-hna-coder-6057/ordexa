@@ -61,6 +61,7 @@ export async function streamMessage(sessionId, message, { signal, onEvent } = {}
   const decoder = new TextDecoder()
   let buffer = ''
   let fullText = ''
+  let completed = false
   try {
     while (true) {
       const { value, done } = await reader.read()
@@ -68,6 +69,7 @@ export async function streamMessage(sessionId, message, { signal, onEvent } = {}
       buffer = parsed.buffer
       for (const data of parsed.events) {
         if (data.type === 'text') fullText += data.text || ''
+        if (data.type === 'done') completed = true
         onEvent?.(data)
         if (data.type === 'error') throw new Error(data.message || 'The assistant could not complete this response.')
       }
@@ -76,10 +78,12 @@ export async function streamMessage(sessionId, message, { signal, onEvent } = {}
   } finally {
     reader.releaseLock()
   }
+  if (!completed) throw new Error('The assistant stream ended before completion. Please check before sending the request again.')
+  if (!fullText.trim()) throw new Error('The assistant completed without a readable reply. Please try a new message.')
   return fullText
 }
 
 export async function checkHealth() {
-  const { data } = await agentApi.get('/api/v1/assistant/health', { timeout: 5000 })
+  const { data } = await agentApi.get('/api/v1/assistant/ready', { timeout: 5000 })
   return data
 }

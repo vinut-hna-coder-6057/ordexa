@@ -1,9 +1,22 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
+from app.config import cors_origins, production_mode
+from app.evaluation.token_rate_limit import rate_limit_settings
 from app.routers import auth, cart, dishes, evaluation, orders, restaurants, users
-from app.database import EVALUATION_MODE
+from app.database import BACKEND_DIR, EVALUATION_MODE, engine
+
+
+if production_mode():
+    # Invalid production limits fail startup rather than leaving the
+    # evaluation-token endpoint unbounded by configuration.
+    rate_limit_settings()
 
 app = FastAPI(
     title="Ordexa Commerce API",
@@ -13,12 +26,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:5174",
-    ],
+    allow_origins=cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
@@ -32,6 +40,53 @@ def health_check():
         "service": "Ordexa Commerce API",
         "evaluation_mode": EVALUATION_MODE,
         "database_isolated": EVALUATION_MODE,
+        "persistence": "sqlite",
+        "single_instance_required": True,
+    }
+
+
+@app.get("/api/v1/ready", tags=["Health"])
+def readiness_check():
+    """Report readiness only when the database is reachable and at migration head."""
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    expected_revision = ScriptDirectory.from_config(config).get_current_head()
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+            current_revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one_or_none()
+    except SQLAlchemyError:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unready",
+                "ready": False,
+                "reason": "database_unavailable_or_unversioned",
+                "service": "Ordexa Commerce API",
+            },
+        )
+
+    if current_revision != expected_revision:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unready",
+                "ready": False,
+                "reason": "database_migration_required",
+                "service": "Ordexa Commerce API",
+            },
+        )
+    return {
+        "status": "ready",
+        "ready": True,
+        "schema_current": True,
+        "database_isolated": EVALUATION_MODE,
+        "evaluation_mode": EVALUATION_MODE,
+        "persistence": "sqlite",
+        "single_instance_required": True,
+        "service": "Ordexa Commerce API",
     }
 
 

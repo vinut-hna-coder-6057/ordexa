@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Clock3 } from 'lucide-react'
-import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, getCart, getCommerceError, notifyCartChanged, placeOrder, previewOrder } from '../api/commerceApi'
+import { ArrowLeft, CheckCircle2, Clock3, Menu, ArrowRight } from 'lucide-react'
+import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, getCart, getCommerceError, mutationOutcomeUnknown, notifyCartChanged, placeOrder, previewOrder } from '../api/commerceApi'
 import { isCityOnlyDeliveryAddress } from '../api/addressValidation'
 import { useAuth } from '../hooks/AuthContext'
 
-export default function CheckoutPage() {
+export default function CheckoutPage({ onOpenMenu, menuOpen = false }) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [cart, setCart] = useState(null)
@@ -17,6 +17,7 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [placementOutcomeUnknown, setPlacementOutcomeUnknown] = useState(false)
   const addressNeedsDetails = isCityOnlyDeliveryAddress(user?.delivery_address, user?.city)
   useEffect(() => { getCart().then(setCart).catch((e) => setError(getCommerceError(e))).finally(() => setLoading(false)) }, [])
   useEffect(() => {
@@ -72,7 +73,7 @@ export default function CheckoutPage() {
     finally { setBusy(false) }
   }
   async function placeApprovedOrder() {
-    if (!preview || busy) return
+    if (!preview || busy || placementOutcomeUnknown) return
     setBusy(true); setError('')
     try {
       const order = await placeOrder(preview.confirmation_id)
@@ -80,12 +81,16 @@ export default function CheckoutPage() {
       navigate(`/orders/${encodeURIComponent(order.order_id)}`, { state: { placed: true } })
     } catch (e) {
       const message = getCommerceError(e)
-      setError(message)
-      if (/expired|cart has changed|closed|currently closed|profile preferences|price|total changed/i.test(message)) { setPreview(null); setApproval(null) }
+      const outcomeUnknown = mutationOutcomeUnknown(e)
+      setPlacementOutcomeUnknown(outcomeUnknown)
+      setError(outcomeUnknown
+        ? 'Commerce did not confirm the result. Check Orders before trying again to avoid a duplicate order.'
+        : message)
+      if (!outcomeUnknown && /expired|cart has changed|closed|currently closed|profile preferences|price|total changed/i.test(message)) { setPreview(null); setApproval(null) }
     } finally { setBusy(false) }
   }
-  if (loading) return <main className="main-panel commerce-page"><p role="status">Loading checkout…</p></main>
-  return <main className="main-panel commerce-page"><header className="topbar"><Link to="/cart" className="back-link"><ArrowLeft size={17}/> Back to cart</Link><div className="topbar-title">Review your order</div></header><section className="commerce-content">
+  if (loading) return <main className="main-panel commerce-page"><header className="topbar"><button className="mobile-menu icon-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={onOpenMenu}><Menu size={21}/></button><p role="status">Loading checkout…</p></header></main>
+  return <main className="main-panel commerce-page"><header className="topbar"><button className="mobile-menu icon-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={onOpenMenu}><Menu size={21}/></button><Link to="/cart" className="back-link"><ArrowLeft size={17}/> Back to cart</Link><div className="topbar-title">Review your order</div></header><section className="commerce-content">
     <div className="eyebrow">CHECKOUT</div><h1>Order preview</h1><p className="commerce-lede">Review the Commerce API’s current cart and delivery details before placing your order.</p>
     {!preview ? <div className="preview-start card-surface">{cart?.items?.length ? <><div><strong>{cart.item_count} items</strong><span>Subtotal ₹{Number(cart.total || 0).toFixed(2)}</span><span>Delivering to {user.delivery_address}</span>{addressNeedsDetails && <span role="status">A city name alone is not a complete delivery address. Add street or locality and building details in <Link to="/profile">Profile settings</Link>.</span>}<span>Profile restrictions: {user.dietary_preference}; allergens to avoid: {user.allergens.length ? user.allergens.join(', ') : 'none recorded in profile'}</span></div><button className="primary-action" disabled={busy || addressNeedsDetails} onClick={makePreview}>{busy ? 'Preparing preview…' : 'Create order preview'}</button></> : <div><strong>Your cart is empty</strong><span>Add dishes before creating an order preview.</span><Link className="cart-checkout" to="/cart">Return to cart</Link></div>}</div> : <div className="card-surface preview-card">
       <div className="preview-title"><div><div className="eyebrow">{preview.restaurant_name}</div><h2>Confirm these details</h2></div><CheckCircle2 size={22}/></div>
@@ -99,7 +104,7 @@ export default function CheckoutPage() {
       {preview.requires_budget_ack && <div className="ack-box"><span>This total ₹{Number(preview.total).toFixed(2)} exceeds your configured budget ₹{Number(preview.budget_limit).toFixed(2)}. You may proceed after acknowledging the exact total.</span><button className="secondary-action" disabled={!approval || busy || budgetAcknowledged} onClick={() => recordAcknowledgement('budget')}>{budgetAcknowledged ? 'Budget overage acknowledged' : 'Acknowledge budget overage'}</button></div>}
       {preview.requires_big_order_ack && <div className="ack-box"><span>Separate acknowledgement required for this exact total of ₹{Number(preview.total).toFixed(2)}.</span><button className="secondary-action" disabled={!approval || busy || largeOrderAcknowledged} onClick={() => recordAcknowledgement('large_order')}>{largeOrderAcknowledged ? '₹2,000 acknowledgement recorded' : 'Acknowledge order above ₹2,000'}</button></div>}
       <div className="checkout-expiry">This preview expires in {secondsLeft} seconds. A cart change requires a fresh preview.</div>
-      <div className="checkout-actions"><button className="secondary-action" disabled={busy} onClick={() => { setPreview(null); setApproval(null); setBudgetAcknowledged(false); setLargeOrderAcknowledged(false) }}>Create new preview</button>{!approval ? <button className="primary-action" disabled={busy} onClick={approvePreview}>{busy ? 'Recording approval…' : 'Approve this exact preview'}</button> : <button className="primary-action" disabled={busy || (preview.requires_budget_ack && !budgetAcknowledged) || (preview.requires_big_order_ack && !largeOrderAcknowledged)} onClick={placeApprovedOrder}>{busy ? 'Placing order…' : 'Place approved order'}</button>}</div>
+      <div className="checkout-actions"><button className="secondary-action" disabled={busy || placementOutcomeUnknown} onClick={() => { setPreview(null); setApproval(null); setBudgetAcknowledged(false); setLargeOrderAcknowledged(false) }}>Create new preview</button>{placementOutcomeUnknown ? <Link className="primary-action" to="/orders">Check order history <ArrowRight size={16}/></Link> : !approval ? <button className="primary-action" disabled={busy} onClick={approvePreview}>{busy ? 'Recording approval…' : 'Approve this exact preview'}</button> : <button className="primary-action" disabled={busy || (preview.requires_budget_ack && !budgetAcknowledged) || (preview.requires_big_order_ack && !largeOrderAcknowledged)} onClick={placeApprovedOrder}>{busy ? 'Placing order…' : 'Place approved order'}</button>}</div>
     </div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
   </section></main>

@@ -152,3 +152,14 @@ class PendingOrderConfirmation(Base):
     budget_acknowledged_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     large_order_acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     large_order_acknowledged_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+
+
+class EvaluationTokenRateLimit(Base):
+    """Shared fixed-window counters for evaluation-token issuance."""
+
+    __tablename__ = "evaluation_token_rate_limits"
+    __table_args__ = (Index("ix_evaluation_token_rate_limit_window", "window_start"),)
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -13,6 +13,16 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.security import decode_access_token
+from app.config import cors_origins
+from mcp_server.config import remote_http_settings
+from mcp_server.health import CommerceReadinessMiddleware
+from mcp_server.responses import (
+    cancellation_response as validate_cancellation_response,
+    cart_response as validate_cart_response,
+    menu_response as validate_menu_response,
+    order_response as validate_order_response,
+    preview_response as validate_preview_response,
+)
 from mcp.server import MCPServer
 
 mcp = MCPServer("Ordexa")
@@ -45,8 +55,11 @@ async def search_restaurants(
     limit: int = 10
 ) -> dict:
     """
-    Search Ordexa restaurants by city, cuisine,
-    minimum rating, availability and price band.
+    Search Ordexa restaurants by city, cuisine, minimum rating, restaurant
+    open status, and broad restaurant price band. The restaurant open status
+    does not establish availability of any individual dish. A price band is
+    not a dish price or order total; inspect menu results for actual dish
+    prices and dietary/allergen metadata.
     """
 
     if not 0 <= min_rating <= 5:
@@ -123,8 +136,14 @@ async def search_restaurants(
 @mcp.tool()
 async def get_menu(restaurant_id: str) -> dict:
     """
-    Get the complete menu for a restaurant using its ID.
-    Returns restaurant details and available dishes.
+    Get the complete catalog menu for a restaurant using its ID. Each dish
+    includes catalog fields such as price, veg_type, jain_friendly, allergens,
+    and prep_minutes. Use the actual returned fields to check the customer's
+    constraints; never infer vegetarian or Jain status from a name. An empty
+    allergens array means no known allergens are declared in this catalog,
+    not allergen-free or cross-contact safe. Missing or malformed allergen
+    data is unknown. The dataset has no per-dish availability field, so a
+    restaurant being open does not mean each dish is currently available.
     """
 
     if not restaurant_id.strip():
@@ -142,7 +161,7 @@ async def get_menu(restaurant_id: str) -> dict:
 
     response.raise_for_status()
 
-    return response.json()
+    return validate_menu_response(response.json())
 
 @mcp.tool()
 async def add_to_cart(
@@ -163,7 +182,7 @@ async def add_to_cart(
     async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         before_response = await client.get(f"{API_BASE_URL}/api/v1/cart")
         before_response.raise_for_status()
-        before = before_response.json()
+        before = validate_cart_response(before_response.json())
         if not _is_complete_cart(before):
             return {
                 "status": "error",
@@ -186,7 +205,7 @@ async def add_to_cart(
     if error_result is not None:
         return error_result
 
-    updated_cart = response.json()
+    updated_cart = validate_cart_response(response.json())
     if not _is_complete_cart(updated_cart):
         return {
             "status": "error",
@@ -238,7 +257,7 @@ async def view_cart() -> dict:
 
     response.raise_for_status()
 
-    return response.json()
+    return validate_cart_response(response.json())
 
 
 @mcp.tool()
@@ -266,7 +285,7 @@ async def remove_from_cart(
             cart_response = await client.get(f"{API_BASE_URL}/api/v1/cart")
             if cart_response.is_error:
                 return _cart_removal_api_error(cart_response)
-            cart = cart_response.json()
+            cart = validate_cart_response(cart_response.json())
             item = next(
                 (entry for entry in cart["items"] if entry["dish_id"] == dish_id),
                 None,
@@ -300,7 +319,7 @@ async def remove_from_cart(
             updated_cart = await client.get(f"{API_BASE_URL}/api/v1/cart")
             if updated_cart.is_error:
                 return _cart_removal_api_error(updated_cart)
-            return updated_cart.json()
+            return validate_cart_response(updated_cart.json())
     except httpx.RequestError as error:
         logger.exception("MCP tool remove_from_cart could not reach Commerce API")
         return {
@@ -368,16 +387,30 @@ def _valid_coordinates(latitude, longitude) -> bool:
 
 @mcp.tool()
 async def preview_order(
-    delivery_address: str,
+    delivery_address: str = "",
     delivery_latitude: float | None = None,
     delivery_longitude: float | None = None,
 ) -> dict:
     """
     Preview the order, including items, pricing
-    and confirmation details, before placing it.
+    and confirmation details, before placing it. If delivery_address is
+    omitted, use the authenticated customer's saved Commerce profile address.
     """
 
     address = delivery_address.strip() if isinstance(delivery_address, str) else ""
+    headers = _commerce_headers()
+    async with httpx.AsyncClient(timeout=15, headers=headers) as client:
+        if not address:
+            profile_response = await client.get(f"{API_BASE_URL}/api/v1/users/me")
+            profile_response.raise_for_status()
+            profile = profile_response.json()
+            address = (
+                profile.get("delivery_address", "").strip()
+                if isinstance(profile, dict)
+                and isinstance(profile.get("delivery_address"), str)
+                else ""
+            )
+
     normalized_address = _normalized_address(address)
     if len(address) < 5 or normalized_address.removesuffix(" india") in _CITY_ONLY_ADDRESSES:
         return {
@@ -398,7 +431,7 @@ async def preview_order(
         delivery_latitude = None
         delivery_longitude = None
 
-    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
+    async with httpx.AsyncClient(timeout=15, headers=headers) as client:
         response = await client.post(
             f"{API_BASE_URL}/api/v1/orders/preview",
             json={
@@ -412,7 +445,7 @@ async def preview_order(
     if error_result is not None:
         return error_result
 
-    result = response.json()
+    result = validate_preview_response(response.json())
     if coordinate_warning and isinstance(result, dict):
         result["eta_available"] = False
         result["travel_minutes"] = None
@@ -448,7 +481,7 @@ async def place_order(
     if error_result is not None:
         return error_result
 
-    return response.json()
+    return validate_order_response(response.json(), "placed order")
 
 @mcp.tool()
 async def track_order(order_id: str) -> dict:
@@ -466,7 +499,7 @@ async def track_order(order_id: str) -> dict:
 
     response.raise_for_status()
 
-    return response.json()
+    return validate_order_response(response.json(), "tracked order")
 
 @mcp.tool()
 async def cancel_order(order_id: str) -> dict:
@@ -485,7 +518,7 @@ async def cancel_order(order_id: str) -> dict:
 
     response.raise_for_status()
 
-    return response.json()
+    return validate_cancellation_response(response.json())
 
 class BearerTokenMiddleware:
     def __init__(self, app):
@@ -525,13 +558,16 @@ if __name__ == "__main__":
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
 
-        mcp_host = os.getenv("ORDEXA_MCP_HOST", "127.0.0.1")
-        mcp_port = int(os.getenv("ORDEXA_MCP_PORT", "8004"))
+        mcp_host, mcp_port, allowed_hosts = remote_http_settings()
         remote_app = mcp.streamable_http_app(
             transport_security=TransportSecuritySettings(
-                allowed_hosts=[f"{mcp_host}:{mcp_port}"],
-                allowed_origins=[],
+                allowed_hosts=allowed_hosts,
+                allowed_origins=cors_origins(),
             ),
+        )
+        remote_app.add_middleware(
+            CommerceReadinessMiddleware,
+            commerce_api=API_BASE_URL,
         )
         remote_app.add_middleware(BearerTokenMiddleware)
         uvicorn.run(

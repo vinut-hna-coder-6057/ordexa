@@ -126,6 +126,14 @@ class EvaluationTokenRequest(BaseModel):
     city: str = Field(min_length=2, max_length=100)
     budget: Decimal = Field(gt=0, le=Decimal("1000000"))
 
+    @field_validator("city")
+    @classmethod
+    def normalize_city(cls, value: str) -> str:
+        city = value.strip()
+        if not city:
+            raise ValueError("City must not be blank")
+        return city
+
     @field_validator("allergens")
     @classmethod
     def normalize_allergens(cls, values: list[str]) -> list[str]:

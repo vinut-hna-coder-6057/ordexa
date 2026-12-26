@@ -203,9 +203,7 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             removed = _payload(await tools["remove_from_cart"].ainvoke({"dish_id": "D0001", "quantity": 1}))
             assert removed["item_count"] == 1
 
-            missing_address = _payload(await tools["preview_order"].ainvoke(
-                {"delivery_address": ""}
-            ))
+            saved_address_preview = _payload(await tools["preview_order"].ainvoke({}))
             short_address = _payload(await tools["preview_order"].ainvoke(
                 {"delivery_address": "12"}
             ))
@@ -215,7 +213,8 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             repeated_city_only = _payload(await tools["preview_order"].ainvoke(
                 {"delivery_address": "Hyderabad"}
             ))
-            assert missing_address["status"] == "needs_clarification"
+            assert saved_address_preview["confirmation_id"]
+            assert saved_address_preview["total"] > 0
             assert short_address["status"] == "needs_clarification"
             assert city_only["status"] == "needs_clarification"
             assert city_only["code"] == "delivery_address_incomplete"

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { consumeSseChunk } from '../src/api/sse.js'
 import { streamMessage } from '../src/api/agentApi.js'
-import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, commerceApi, notifyCartChanged, placeOrder } from '../src/api/commerceApi.js'
+import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, commerceApi, mutationOutcomeUnknown, notifyCartChanged, placeOrder } from '../src/api/commerceApi.js'
 
 test('SSE parser preserves partial frames until the next chunk', () => {
   const first = consumeSseChunk('', 'event: text\ndata: {"text":"Hello"}\n\nevent: tool_start\ndata: {"name":"get_menu"}')
@@ -20,6 +20,47 @@ test('SSE parser preserves partial frames until the next chunk', () => {
 test('SSE parser skips malformed frames and keeps valid tool failure events', () => {
   const parsed = consumeSseChunk('', 'event: tool_result\ndata: nope\n\nevent: tool_result\ndata: {"name":"cancel_order","status":"failed"}\n\n')
   assert.deepEqual(parsed.events, [{ type: 'tool_result', name: 'cancel_order', status: 'failed' }])
+})
+
+test('a stream without a done event is not returned as a completed assistant reply', async () => {
+  const originalFetch = globalThis.fetch
+  const originalStorage = globalThis.localStorage
+  globalThis.localStorage = { getItem: () => null }
+  globalThis.fetch = async () => new Response(
+    'event: text\ndata: {"text":"Partial answer"}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )
+  try {
+    await assert.rejects(streamMessage('session-incomplete', 'hello'), /ended before completion/)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalStorage
+  }
+})
+
+test('a completed stream without readable text is not saved as a reply', async () => {
+  const originalFetch = globalThis.fetch
+  const originalStorage = globalThis.localStorage
+  globalThis.localStorage = { getItem: () => null }
+  globalThis.fetch = async () => new Response(
+    'event: done\ndata: {}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )
+  try {
+    await assert.rejects(streamMessage('session-empty', 'hello'), /without a readable reply/)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalStorage
+  }
+})
+
+test('mutation errors are separated from outcomes that may have reached Commerce', () => {
+  assert.equal(mutationOutcomeUnknown({ code: 'ECONNABORTED' }), true)
+  assert.equal(mutationOutcomeUnknown({}), true)
+  assert.equal(mutationOutcomeUnknown({ response: { status: 503 } }), true)
+  assert.equal(mutationOutcomeUnknown({ response: { status: 409 } }), false)
 })
 
 test('streamMessage sends the authenticated session and exposes text/tool events in order', async () => {

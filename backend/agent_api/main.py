@@ -16,7 +16,13 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.auth import bearer_scheme, get_current_user
-from app.database import EVALUATION_MODE
+from app.config import (
+    cors_origins,
+    load_environment,
+    production_mode,
+    validate_production_checkpoint_path,
+)
+from app.database import DATABASE_URL, EVALUATION_MODE
 from app.evaluation.storage import (
     CHECKPOINT_ENV_NAME,
     EVALUATION_DATA_DIR,
@@ -33,9 +39,17 @@ from agent_api.service import (
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_environment()
 NORMAL_CHECKPOINT_DB_PATH = BACKEND_DIR / "data" / "ordexa_checkpoints.sqlite3"
+configured_checkpoint_path = os.getenv(CHECKPOINT_ENV_NAME)
+if production_mode():
+    configured_checkpoint_path = str(
+        validate_production_checkpoint_path(
+            configured_checkpoint_path, DATABASE_URL
+        )
+    )
 CHECKPOINT_DB_PATH = resolve_checkpoint_path(
-    os.getenv(CHECKPOINT_ENV_NAME),
+    configured_checkpoint_path,
     NORMAL_CHECKPOINT_DB_PATH,
     evaluation_mode=EVALUATION_MODE,
 )
@@ -305,12 +319,7 @@ def _safe_commerce_validation(content) -> str | None:
 # Allow the local Vite development server to call the Agent API directly.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
-],
+    allow_origins=cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
@@ -318,6 +327,7 @@ app.add_middleware(
 
 
 @app.get("/api/v1/assistant/health")
+@app.get("/api/v1/assistant/ready")
 async def health_check(request: Request):
 
     agent_ready = request.app.state.agent is not None
@@ -340,6 +350,11 @@ async def health_check(request: Request):
         )
         return JSONResponse(status_code=503, content=body)
     return body
+
+
+@app.get("/api/v1/assistant/live")
+async def liveness_check():
+    return {"status": "healthy", "service": "Ordexa Agent API"}
 
 
 @app.post(
@@ -382,6 +397,12 @@ async def chat(
             "city": profile.city,
             "allergens": profile.allergens,
             "default_order_budget": str(profile.default_order_budget),
+            # Tell the model whether a destination is on file without sending
+            # the address itself. MCP resolves the authenticated profile when
+            # preview_order is called without an explicit alternate address.
+            "delivery_address_available": bool(
+                getattr(profile, "delivery_address", "")
+            ),
         },
     )
 

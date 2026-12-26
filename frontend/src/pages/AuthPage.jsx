@@ -38,7 +38,22 @@ export default function AuthPage({ mode }) {
     } finally { setBusy(false) }
   }
 
-  return <main className="auth-page">
+  return <main className={`auth-page ${isRegister ? 'auth-register' : 'auth-login'}`}>
+    <section className="auth-story" aria-label="About Ordexa">
+      <Link to="/login" className="auth-story-brand"><span className="brand-mark">O</span> ordexa</Link>
+      <div className="auth-story-copy">
+        <span className="story-kicker"><span className="story-spark" /> FOOD, THOUGHT THROUGH</span>
+        <h2>Good food starts with a better question.</h2>
+        <p>Tell Genie what you’re craving. Explore real restaurant menus, keep your cart in view, and review every order before you approve it.</p>
+        <div className="story-steps" aria-label="How Ordexa works">
+          <div><span>01</span><strong>Say what you want</strong></div>
+          <div><span>02</span><strong>Explore menus and prices</strong></div>
+          <div><span>03</span><strong>Review before checkout</strong></div>
+        </div>
+      </div>
+      <div className="story-examples"><span>TRY A REQUEST</span><p>“Find vegetarian food under ₹250.”</p><p>“Show me restaurants serving dosa.”</p></div>
+      <div className="story-foot"><span className="story-foot-mark">✓</span><span>Clear details. Your choice at checkout.</span></div>
+    </section>
     <section className="auth-card">
       <Link to="/login" className="auth-brand"><span className="brand-mark">O</span> ordexa</Link>
       <div className="eyebrow">YOUR FOOD COMPANION</div>

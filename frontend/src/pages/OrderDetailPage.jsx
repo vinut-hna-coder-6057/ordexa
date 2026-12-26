@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
-import { ArrowLeft, Check, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Check, Menu, RefreshCw } from 'lucide-react'
 import { cancelOrder, getCommerceError, getOrder } from '../api/commerceApi'
 
 const steps = ['placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered']
 const labels = { placed: 'Placed', accepted: 'Accepted', preparing: 'Preparing', out_for_delivery: 'Out for delivery', delivered: 'Delivered', cancelled: 'Cancelled' }
-export default function OrderDetailPage() {
+export default function OrderDetailPage({ onOpenMenu, menuOpen = false }) {
   const { orderId } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -25,7 +25,7 @@ export default function OrderDetailPage() {
   }
   const cancellable = order && ['placed', 'accepted'].includes(order.status)
   const activeStep = order ? steps.indexOf(order.status) : -1
-  return <main className="main-panel commerce-page"><header className="topbar"><Link to="/orders" className="back-link"><ArrowLeft size={17}/> Orders</Link><div className="topbar-title">Order details</div><button className="icon-button refresh-button" aria-label="Refresh order status" onClick={refresh} disabled={loading}><RefreshCw size={17}/></button></header><section className="commerce-content">
+  return <main className="main-panel commerce-page"><header className="topbar"><button className="mobile-menu icon-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={onOpenMenu}><Menu size={21}/></button><Link to="/orders" className="back-link"><ArrowLeft size={17}/> Orders</Link><div className="topbar-title">Order details</div><button className="icon-button refresh-button" type="button" aria-label="Refresh order status" onClick={refresh} disabled={loading}><RefreshCw size={17}/></button></header><section className="commerce-content">
     {loading ? <p role="status">Loading order…</p> : error && !order ? <div className="error-banner" role="alert">{error}<button onClick={() => navigate('/orders')}>Back to orders</button></div> : order && <><div className="eyebrow">{order.restaurant_name}</div><h1>{order.order_id}</h1><p className="commerce-lede">Placed {new Date(order.created_at).toLocaleString()}</p>{notice && <div className="success-banner" role="status">{notice}</div>}{error && <div className="error-banner" role="alert">{error}</div>}
       <div className="card-surface order-detail-card"><div className="order-card-head"><h2>Order status</h2><span className={`status-badge status-${order.status}`}>{labels[order.status] || order.status}</span></div>
         {order.status === 'cancelled' ? <div className="cancelled-notice">This order was cancelled.</div> : <ol className="status-timeline">{steps.map((step, index) => <li key={step} className={index <= activeStep ? 'timeline-done' : ''}><span className="timeline-marker">{index < activeStep ? <Check size={13}/> : index + 1}</span><span>{labels[step]}</span></li>)}</ol>}

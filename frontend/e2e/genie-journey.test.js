@@ -40,6 +40,8 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     streamCalls: 0,
     profileReads: 0,
     previewFailures: 1,
+    placementFailures: 1,
+    previewCount: 0,
   }
   const user = {
     id: 'user-e2e-local',
@@ -116,7 +118,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
         response.end()
         return
       }
-      if (request.method === 'GET' && request.url === '/api/v1/assistant/health') {
+      if (request.method === 'GET' && request.url === '/api/v1/assistant/ready') {
         jsonResponse({ writeHead: (...args) => response.writeHead(...args), end: (body) => response.end(body), body: { status: 'healthy', agent_ready: true } })
         return
       }
@@ -257,6 +259,10 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
           await respond(route, { detail: 'Temporary preview failure; retry is available.' }, 503)
           return
         }
+        state.previewCount += 1
+        if (state.previewCount > 1) state.previewId = `PREVIEW-E2E-00${state.previewCount}`
+        state.approved = false
+        state.budgetAcknowledged = false
         const cart = cartData()
         await respond(route, {
           confirmation_id: state.previewId,
@@ -290,6 +296,11 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
           await respond(route, { confirmation_id: state.previewId, acknowledgement_type: 'budget', acknowledged_total: 716, recorded: true })
         }
       } else if (method === 'POST' && path === '/api/v1/orders') {
+        if (state.placementFailures > 0) {
+          state.placementFailures -= 1
+          await respond(route, { detail: 'Temporary Commerce timeout.' }, 503)
+          return
+        }
         if (!state.approved || !state.budgetAcknowledged) {
           await respond(route, { detail: 'Approval and budget acknowledgement required' }, 400)
         } else {
@@ -320,10 +331,53 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
 
     await page.goto(`http://127.0.0.1:${address.port}/login`)
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor()
+    await page.getByRole('heading', { name: 'Good food starts with a better question.' }).waitFor()
+    assert.ok(await page.getByText('Explore menus and prices').count())
+    for (const viewport of [
+      { width: 360, height: 800 }, { width: 390, height: 844 },
+      { width: 768, height: 1024 }, { width: 1024, height: 768 },
+      { width: 1366, height: 768 }, { width: 1920, height: 1080 },
+    ]) {
+      await page.setViewportSize(viewport)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `auth layout overflows at ${viewport.width}px`)
+      assert.ok(await page.getByLabel('Email').isVisible())
+    }
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.screenshot({ path: join(screenshotDir, 'auth-mobile.png'), fullPage: true })
     await page.getByLabel('Email').fill(user.email)
     await page.getByLabel('Password').fill('test-password-only')
     await page.getByRole('button', { name: 'Sign in' }).click()
     await page.getByRole('heading', { name: 'What sounds good?' }).waitFor()
+
+    for (const viewport of [
+      { width: 360, height: 800 }, { width: 390, height: 844 },
+      { width: 768, height: 1024 }, { width: 1024, height: 768 },
+      { width: 1366, height: 768 }, { width: 1920, height: 1080 },
+    ]) {
+      await page.setViewportSize(viewport)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `chat layout overflows at ${viewport.width}px`)
+      assert.ok(await page.getByRole('textbox', { name: 'Message Ordexa' }).isVisible())
+    }
+    await page.setViewportSize({ width: 360, height: 800 })
+    assert.ok(!(await page.locator('.sidebar').getAttribute('class')).includes('sidebar-open'), 'mobile navigation starts closed')
+    const mobileCartRect = await page.getByRole('button', { name: /^Open cart/ }).boundingBox()
+    const mobileComposerRect = await page.locator('.composer-area').boundingBox()
+    assert.ok(mobileCartRect.y + mobileCartRect.height < mobileComposerRect.y, 'cart entry stays above the mobile composer')
+    await page.screenshot({ path: join(screenshotDir, 'chat-mobile.png'), fullPage: true })
+    const mobileCartButton = page.getByRole('button', { name: /^Open cart/ })
+    await mobileCartButton.click()
+    await page.getByRole('dialog', { name: 'Your cart' }).waitFor()
+    await page.screenshot({ path: join(screenshotDir, 'cart-mobile.png'), fullPage: true })
+    await page.getByRole('button', { name: 'Close cart' }).click()
+    await page.getByRole('dialog', { name: 'Your cart' }).waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: 'Open navigation' }).click()
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Orders' }).waitFor()
+    assert.ok((await page.locator('.sidebar').getAttribute('class')).includes('sidebar-open'))
+    await page.waitForTimeout(250)
+    const mobileSidebarRect = await page.locator('.sidebar').boundingBox()
+    assert.ok(mobileSidebarRect && mobileSidebarRect.x >= 0, 'mobile navigation drawer is fully visible after opening')
+    await page.screenshot({ path: join(screenshotDir, 'navigation-mobile.png'), fullPage: true })
+    await page.setViewportSize({ width: 1440, height: 1000 })
 
     const composer = page.getByRole('textbox', { name: 'Message Ordexa' })
     await composer.fill('Find vegetarian restaurants and add Mysore Masala Dosa to my cart')
@@ -382,6 +436,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
     assert.equal(state.commerceCalls.filter((call) => call === 'POST /api/v1/orders/preview').length, 1)
     await page.getByRole('button', { name: 'Create order preview' }).click()
     await page.getByRole('heading', { name: 'Confirm these details' }).waitFor()
+    await page.screenshot({ path: join(screenshotDir, 'checkout-preview.png'), fullPage: true })
     await page.locator('.preview-items').getByText(/Mysore Masala Dosa/).waitFor()
     assert.ok(await page.getByText(/686\.00/).count())
     assert.ok(await page.getByText(/716\.00/).count())
@@ -391,6 +446,19 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
 
     await page.getByRole('button', { name: 'Approve this exact preview' }).click()
     await page.getByText('This exact preview is approved for your account.').waitFor()
+    await page.getByRole('button', { name: 'Acknowledge budget overage' }).click()
+    await page.getByRole('button', { name: 'Budget overage acknowledged' }).waitFor()
+    await page.getByRole('button', { name: 'Place approved order' }).click()
+    await page.getByRole('alert').getByText(/Commerce did not confirm the result/).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Place approved order' }).count(), 0)
+    assert.equal(state.commerceCalls.filter((call) => call === 'POST /api/v1/orders').length, 1)
+    await page.getByRole('link', { name: /Check order history/ }).click()
+    await page.getByRole('heading', { name: 'Orders', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'No orders yet' }).waitFor()
+    await page.goto(`http://127.0.0.1:${address.port}/checkout`)
+    await page.getByRole('button', { name: 'Create order preview' }).click()
+    await page.getByRole('heading', { name: 'Confirm these details' }).waitFor()
+    await page.getByRole('button', { name: 'Approve this exact preview' }).click()
     await page.getByRole('button', { name: 'Acknowledge budget overage' }).click()
     await page.getByRole('button', { name: 'Budget overage acknowledged' }).waitFor()
     await page.getByRole('button', { name: 'Place approved order' }).click()
@@ -436,7 +504,7 @@ test('Genie browser journey: streamed chat, cart, approved checkout, tracking an
       consoleErrors.filter((message) => !message.includes('503 (Service Unavailable)')),
       [],
     )
-    assert.equal(consoleErrors.length, 1, 'the only console error is the controlled preview 503')
+    assert.equal(consoleErrors.length, 2, 'the only console errors are the controlled preview and placement 503 responses')
     const screenshotPath = join(screenshotDir, 'genie-journey-final.png')
     await page.screenshot({ path: screenshotPath, fullPage: true })
     console.log(`Browser: installed Microsoft Edge via Playwright channel msedge`)

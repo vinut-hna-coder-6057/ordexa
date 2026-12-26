@@ -36,6 +36,7 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
         "ORDEXA_MCP_TRANSPORT": "streamable-http",
         "ORDEXA_MCP_HOST": "127.0.0.1",
         "ORDEXA_MCP_PORT": str(port),
+        "ORDEXA_MCP_ALLOWED_HOSTS": f"mcp.example.test,127.0.0.1:{port}",
     })
     process = subprocess.Popen(
         [str(MCP_PYTHON), str(MCP_SERVER)],
@@ -47,7 +48,7 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
     endpoint = f"http://127.0.0.1:{port}/mcp"
 
     async def verify():
-        async with httpx.AsyncClient(timeout=1) as raw:
+        async with httpx.AsyncClient(timeout=1, headers={"Host": "mcp.example.test"}) as raw:
             ready = False
             for _ in range(60):
                 if process.poll() is not None:
@@ -64,7 +65,10 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
 
         async with streamablehttp_client(
             endpoint,
-            headers={"Authorization": f"Bearer {token}"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Host": "mcp.example.test",
+            },
             timeout=5,
             sse_read_timeout=10,
         ) as (read_stream, write_stream, _get_session_id):
@@ -77,7 +81,7 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
                     "get_menu": {"restaurant_id": "string"},
                     "add_to_cart": {"dish_id": "string"},
                     "view_cart": {},
-                    "preview_order": {"delivery_address": "string"},
+                    "preview_order": {},
                     "place_order": {"confirmation_id": "string"},
                     "track_order": {"order_id": "string"},
                     "cancel_order": {"order_id": "string"},
@@ -89,6 +93,10 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
                     for property_name, property_type in required_properties.items():
                         assert properties[property_name]["type"] == property_type
                         assert property_name in schema.get("required", [])
+                preview_schema = by_name["preview_order"].inputSchema
+                assert preview_schema["properties"]["delivery_address"]["type"] == "string"
+                assert preview_schema["properties"]["delivery_address"]["default"] == ""
+                assert "delivery_address" not in preview_schema.get("required", [])
                 assert "remove_from_cart" in by_name  # existing optional tool remains available
 
     try:
