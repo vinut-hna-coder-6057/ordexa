@@ -1,201 +1,141 @@
-# API Exploration
+# Ordexa — API Documentation
 
-## 1. API Overview
+## 1. Overview
 
-Ordexa interacts with the existing Twiggy Commerce system through two interfaces:
+Ordexa uses two FastAPI services:
 
-**Commerce REST API**
+- **Commerce API:** Authentication, user profiles, restaurants, dishes, carts and orders.
+- **Agent API:** AI conversations, streaming responses and assistant health checks.
 
-- Base URL: `https://d8xv89u1rkjzw.cloudfront.net/api`
-- Responsible for authentication and commerce-related backend operations.
-- Uses HTTP requests and JSON responses.
+Base URLs:
 
-**Remote MCP Server**
-
-- Endpoint: `https://d8xv89u1rkjzw.cloudfront.net/mcp`
-- Transport: Streamable HTTP.
-- Authentication: Bearer token.
-- Exposes commerce functionality as tools that AI assistants can discover and invoke.
-
-## 2. Authentication
-
-Authentication is required to identify users and associate commerce operations with their accounts.
-
-The public technical reference identifies these authentication operations:
-
-- `POST /api/auth/login` – User login.
-- `POST /api/eval/token` – Generates a token for evaluation/testing purposes.
-
-The MCP client sends the authenticated user's token through the HTTP Authorization header.
-
-```http
-Authorization: Bearer <token>
-```
-
-The MCP server uses the authenticated session to identify the user when executing commerce operations.
-
-## 3. User Profile
-
-User profiles contain information that helps personalize restaurant discovery and ordering.
-
-The documented test profiles demonstrate these fields:
-
-| Field | Purpose |
+| Service | Production URL |
 |---|---|
-| Diet | Dietary preference, such as vegetarian or Jain |
-| Allergens | Ingredients the user must avoid |
-| Budget | User's spending preference |
-| City | Location used for restaurant discovery |
+| Commerce API | `https://ordexa-commerce.onrender.com` |
+| Agent API | `https://ordexa-agent.onrender.com` |
 
-These preferences are important for filtering restaurants and preventing unsuitable food recommendations.
+Authenticated endpoints use:
 
-## 4. Restaurant Discovery
+`Authorization: Bearer <access_token>`
 
-### search_restaurants
+## 2. Commerce API
 
-Searches for restaurants based on the user's request and preferences.
+Base path: `/api/v1`
 
-Expected functionality:
-- Search restaurants.
-- Consider user location.
-- Apply dietary restrictions.
-- Consider budget constraints.
-- Avoid restaurants or dishes that violate applicable restrictions.
+### Health
 
-### get_menu
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Check Commerce API health |
+| GET | `/ready` | Check database connectivity and migration readiness |
 
-Retrieves menu information for a selected restaurant.
+### Authentication
 
-Expected functionality:
-- Retrieve food items.
-- Display item names and prices.
-- Identify dietary information.
-- Check ingredient and allergen compatibility.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/auth/register` | Register a user and create an access token |
+| POST | `/auth/login` | Authenticate a user and return an access token |
 
-## 5. Cart Management
+### User Profile
 
-### add_to_cart
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/users/me` | Retrieve the authenticated user's profile |
+| PATCH | `/users/me` | Update profile information |
 
-Adds selected food items to the user's cart.
+### Restaurants
 
-Expected functionality:
-- Identify the selected restaurant and food item.
-- Validate item availability.
-- Check dietary restrictions and allergens.
-- Add the requested quantity.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/restaurants` | Search and list restaurants |
+| GET | `/restaurants/{restaurant_id}` | Retrieve restaurant details |
+| GET | `/restaurants/{restaurant_id}/menu` | Retrieve a restaurant's menu |
 
-### view_cart
+Restaurant search supports city, cuisine, open status, minimum rating, limit and offset.
 
-Retrieves the current cart contents.
+### Dishes
 
-Expected functionality:
-- Display selected food items.
-- Show quantities.
-- Retrieve current pricing.
-- Review the cart before checkout.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/dishes` | Search dishes using dietary and other filters |
+| GET | `/dishes/{dish_id}` | Retrieve dish details |
 
-## 6. Order Management
+Dish filters include city, vegetarian type, maximum price, Jain-friendly status, spice level and excluded allergens.
 
-### preview_order
+### Cart
 
-Generates an order preview before actual placement.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/cart` | Retrieve the current user's cart |
+| POST | `/cart/items` | Add a dish to the cart |
+| PATCH | `/cart/items/{dish_id}` | Update a cart item's quantity |
+| DELETE | `/cart/items/{dish_id}` | Remove a dish from the cart |
+| DELETE | `/cart` | Clear the cart |
 
-The documented implementation returns a confirmation ID that is valid for five minutes.
+### Orders
 
-Expected functionality:
-- Review cart contents.
-- Verify order details.
-- Display the order total.
-- Obtain user confirmation.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/orders` | List the authenticated user's orders |
+| POST | `/orders/preview` | Generate an order preview |
+| POST | `/orders/approval` | Approve an order preview |
+| POST | `/orders/acknowledgement` | Record required order acknowledgement |
+| POST | `/orders` | Place an approved order |
+| GET | `/orders/{order_id}` | Retrieve order details and status |
+| POST | `/orders/{order_id}/cancel` | Request order cancellation |
+| POST | `/orders/{order_id}/advance` | Advance the order status through the simulator |
 
-### place_order
+### Evaluation
 
-Places the order after confirmation.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/eval/token` | Issue a rate-limited evaluation access token |
 
-Important requirements:
-- Requires a valid confirmation ID.
-- Confirmation must correspond to the exact cart.
-- Confirmation cannot be reused.
-- Orders above ₹2,000 require additional acknowledgement.
+## 3. Agent API
 
-### track_order
+Base path: `/api/v1/assistant`
 
-Retrieves the status of an existing order.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Check Agent API and dependency health |
+| GET | `/ready` | Check Agent readiness and Commerce connectivity |
+| GET | `/live` | Check whether the Agent process is alive |
+| POST | `/chat` | Submit a conversational assistant request |
+| POST | `/chat/stream` | Stream assistant responses and tool activity using Server-Sent Events (SSE) |
 
-Expected functionality:
-- Identify the order.
-- Retrieve current order status.
-- Communicate progress to the user.
+Chat requests use an authenticated user context and include a message and session ID.
 
-### cancel_order
+## 4. MCP Tools
 
-Handles cancellation of an eligible order.
+The Agent uses nine MCP tools to interact with Commerce functionality.
 
-Expected functionality:
-- Identify the order.
-- Check cancellation eligibility.
-- Execute cancellation when permitted.
-- Return the cancellation result.
-
-## 7. Difference Between REST API and MCP
-
-| REST API | MCP |
+| MCP Tool | Commerce API operation |
 |---|---|
-| Provides application endpoints | Provides standardized AI-tool interaction |
-| Uses HTTP methods such as GET and POST | Uses MCP operations over a supported transport |
-| Application defines endpoint behaviour | MCP server exposes tools and their input schemas |
-| Directly handles business operations | Allows AI clients to discover and invoke capabilities |
+| `search_restaurants` | `GET /api/v1/restaurants` |
+| `get_menu` | `GET /api/v1/restaurants/{restaurant_id}/menu` |
+| `add_to_cart` | `POST /api/v1/cart/items` |
+| `view_cart` | `GET /api/v1/cart` |
+| `remove_from_cart` | `PATCH /api/v1/cart/items/{dish_id}` or `DELETE /api/v1/cart/items/{dish_id}` |
+| `preview_order` | `POST /api/v1/orders/preview` |
+| `place_order` | `POST /api/v1/orders` |
+| `track_order` | `GET /api/v1/orders/{order_id}` |
+| `cancel_order` | `POST /api/v1/orders/{order_id}/cancel` |
 
-### Example
+MCP tools are structured tool interfaces, not separate HTTP endpoints exposed by the Agent API. The deployed Agent manages its MCP server through request-scoped stdio execution.
 
-When a user asks:
+## 5. Authentication and Checkout
 
-"Find a vegetarian pizza restaurant."
+- Registration and login return a bearer access token.
+- Protected Commerce and Agent operations use authenticated user context.
+- User-specific operations are scoped to the authenticated account.
+- Checkout follows preview, approval and acknowledgement workflows.
+- Order placement requires explicit confirmation and server-side validation.
 
-1. The LLM understands the request.
-2. The agent identifies the required restaurant-search capability.
-3. The MCP client invokes `search_restaurants`.
-4. The MCP server executes the corresponding commerce operation.
-5. The Commerce API provides restaurant information.
-6. The MCP server returns the result.
-7. The agent presents the information to the user.
+## 6. API Communication Flow
 
-## 8. Error Handling
-
-The documented MCP implementation returns structured results.
-
-Important error-handling considerations:
-
-- Invalid authentication.
-- Missing required arguments.
-- Invalid restaurant or item identifiers.
-- Unavailable food items.
-- Dietary restriction violations.
-- Expired order confirmations.
-- Invalid order cancellation requests.
-- Commerce API failures.
-
-MCP tool errors can include an `isError` indicator and an error code.
-
-## 9. Important Observations
-
-1. User authentication is important for associating operations with individual users.
-2. Dietary preferences and allergens must influence food recommendations.
-3. MCP provides a standardized interface between AI assistants and commerce functionality.
-4. Cart operations should be validated before checkout.
-5. Order preview and order placement must remain separate operations.
-6. Order confirmation should be validated before executing a purchase.
-7. The Commerce API should remain the source of truth for actual prices and order status.
-
-## 10. Items Requiring Further Verification
-
-- Exact request and response schemas for all eight tools.
-- Complete REST API endpoint catalogue.
-- Login request and response structure.
-- Profile retrieval and update operations.
-- Restaurant search filters and sorting.
-- Menu item identifiers and dietary metadata.
-- Cart persistence and ownership rules.
-- Order lifecycle and cancellation restrictions.
-- Exact authentication and token expiration behaviour.
-
+1. The frontend sends authentication and direct commerce requests to the Commerce API.
+2. Assistant conversations are submitted to the Agent API.
+3. The Agent uses Gemini to interpret requests and select MCP tools.
+4. MCP tools call the relevant Commerce API endpoints.
+5. Commerce validates operations and returns results.
+6. The Agent returns its response to the frontend.
