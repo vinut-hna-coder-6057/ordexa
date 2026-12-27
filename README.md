@@ -209,6 +209,17 @@ The repository includes environment example files. Review them before local setu
 
 Never put real secrets in this README, GitHub commits, screenshots or issue reports.
 
+
+## Evaluator Test Login
+
+Use the following demo account to access the live application:
+
+- **Email:** demouser@gmail.com
+- **Password:** Demo@123
+- **Account type:** Demo User
+
+These credentials are provided for evaluation purposes.
+
 ## Production Deployment
 
 Ordexa uses separate hosting services for the frontend, Commerce API, Agent API and remote MCP server.
