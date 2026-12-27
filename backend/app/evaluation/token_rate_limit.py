@@ -5,10 +5,12 @@ import hmac
 import os
 import time
 
-from sqlalchemy import text
+from sqlalchemy import case, select, text
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.models import EvaluationTokenRateLimit
 from app.security import jwt_secret
 
 
@@ -38,6 +40,29 @@ def rate_limit_settings(environ: dict[str, str] | None = None) -> tuple[int, int
     )
 
 
+def _mysql_quota_upsert(key_hash: str, bucket: int):
+    statement = mysql_insert(EvaluationTokenRateLimit).values(
+        key_hash=key_hash,
+        window_start=bucket,
+        request_count=1,
+    )
+    return statement.on_duplicate_key_update(
+        [
+            (
+                "request_count",
+                case(
+                    (
+                        EvaluationTokenRateLimit.window_start == statement.inserted.window_start,
+                        EvaluationTokenRateLimit.request_count + 1,
+                    ),
+                    else_=1,
+                ),
+            ),
+            ("window_start", statement.inserted.window_start),
+        ]
+    )
+
+
 def consume_evaluation_token_quota(
     db: Session,
     client_key: str,
@@ -48,8 +73,8 @@ def consume_evaluation_token_quota(
 ) -> bool:
     """Atomically consume one quota slot in the shared Commerce database.
 
-    Only a SHA-256 digest is persisted. SQLite's atomic UPSERT serializes
-    concurrent writers across worker processes; no Python-local state is used.
+    Only a SHA-256 digest is persisted. Dialect-specific atomic UPSERTs
+    serialize concurrent writers across processes; no Python-local state is used.
     """
     if limit < 1 or window_seconds < 1:
         raise ValueError("Rate limit and window must be positive.")
@@ -68,20 +93,33 @@ def consume_evaluation_token_quota(
             ),
             {"cutoff": bucket - max(86_400, window_seconds * 2)},
         )
-        count = db.execute(
-            text(
-                "INSERT INTO evaluation_token_rate_limits "
-                "(key_hash, window_start, request_count) VALUES "
-                "(:key_hash, :window_start, 1) "
-                "ON CONFLICT(key_hash) DO UPDATE SET "
-                "window_start = excluded.window_start, "
-                "request_count = CASE "
-                "WHEN evaluation_token_rate_limits.window_start = excluded.window_start "
-                "THEN evaluation_token_rate_limits.request_count + 1 ELSE 1 END "
-                "RETURNING request_count"
-            ),
-            {"key_hash": key_hash, "window_start": bucket},
-        ).scalar_one()
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            count = db.execute(
+                text(
+                    "INSERT INTO evaluation_token_rate_limits "
+                    "(key_hash, window_start, request_count) VALUES "
+                    "(:key_hash, :window_start, 1) "
+                    "ON CONFLICT(key_hash) DO UPDATE SET "
+                    "window_start = excluded.window_start, "
+                    "request_count = CASE "
+                    "WHEN evaluation_token_rate_limits.window_start = excluded.window_start "
+                    "THEN evaluation_token_rate_limits.request_count + 1 ELSE 1 END "
+                    "RETURNING request_count"
+                ),
+                {"key_hash": key_hash, "window_start": bucket},
+            ).scalar_one()
+        elif dialect == "mysql":
+            db.execute(_mysql_quota_upsert(key_hash, bucket))
+            # The upsert holds its row lock until commit, so this read sees the
+            # count created by this request before another worker can advance it.
+            count = db.execute(
+                select(EvaluationTokenRateLimit.request_count).where(
+                    EvaluationTokenRateLimit.key_hash == key_hash
+                )
+            ).scalar_one()
+        else:
+            raise RuntimeError("Evaluation token limiting is unsupported for this database.")
         # Persist quota consumption before the endpoint creates a user. An
         # allowed counter is therefore retained even if token creation fails.
         db.commit()

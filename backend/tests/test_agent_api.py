@@ -19,6 +19,48 @@ from app.database import get_db
 from fastapi.security import HTTPAuthorizationCredentials
 
 
+@pytest.mark.parametrize(
+    ("status_code", "payload", "expected"),
+    [
+        (200, {"ready": True}, True),
+        (503, {"ready": False}, False),
+        (200, {"status": "healthy"}, False),
+    ],
+)
+def test_production_agent_readiness_requires_commerce_readiness(
+    monkeypatch,
+    status_code,
+    payload,
+    expected,
+):
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "production")
+    monkeypatch.setenv("ORDEXA_API_BASE_URL", "ordexa-commerce:10000")
+
+    class Response:
+        def __init__(self):
+            self.status_code = status_code
+
+        def json(self):
+            return payload
+
+    class Client:
+        def __init__(self, timeout):
+            assert timeout == 3.0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, url):
+            assert url == "http://ordexa-commerce:10000/api/v1/ready"
+            return Response()
+
+    monkeypatch.setattr(agent_api.httpx, "AsyncClient", Client)
+    assert asyncio.run(agent_api._commerce_is_ready()) is expected
+
+
 @pytest.fixture(autouse=True)
 def authenticated_agent_request_override():
     user = SimpleNamespace(

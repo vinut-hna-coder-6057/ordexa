@@ -47,7 +47,20 @@ export function getCommerceError(error) {
   const detail = error.response?.data?.detail
   if (typeof detail === 'string') return detail
   if (detail && typeof detail.message === 'string') return detail.message
-  if (Array.isArray(detail)) return detail.map((item) => item.msg).filter(Boolean).join('; ')
+  if (Array.isArray(detail)) {
+    const labels = {
+      full_name: 'Full name', email: 'Email', password: 'Password',
+      delivery_address: 'Delivery address', city: 'City', phone_number: 'Phone',
+      dietary_preference: 'Dietary preference', allergens: 'Allergens',
+      default_order_budget: 'Order budget',
+    }
+    const messages = detail.map((item) => {
+      const field = item.loc?.filter((part) => part !== 'body' && typeof part === 'string').at(-1)
+      const message = typeof item.msg === 'string' ? item.msg.replace(/^Value error,\s*/i, '') : ''
+      return [labels[field], message].filter(Boolean).join(': ')
+    }).filter(Boolean)
+    if (messages.length) return messages.join('; ')
+  }
   if (!error.response) return 'Could not reach the Ordexa Commerce API. Please try again.'
   return 'The request could not be completed. Check the entered details and retry.'
 }

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.auth import DatabaseSession, create_access_token, hash_password, verify_password
 from app.models import Cart, User, UserProfile
@@ -25,27 +25,33 @@ def _safe_profile(user: User) -> UserProfileData:
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(request: RegisterRequest, db: DatabaseSession):
-    if db.query(User).filter(User.email == request.email).first():
-        raise HTTPException(status_code=409, detail="Email is already registered")
-
-    user = User(email=request.email, password_hash=hash_password(request.password))
-    user.profile = UserProfile(
-        full_name=request.full_name.strip(),
-        phone_number=request.phone_number,
-        delivery_address=request.delivery_address.strip(),
-        city=request.city.strip(),
-        dietary_preference=request.dietary_preference,
-        allergens=request.allergens,
-        default_order_budget=request.default_order_budget,
-    )
-    user.cart = Cart()
-    db.add(user)
     try:
+        if db.query(User).filter(User.email == request.email).first():
+            raise HTTPException(status_code=409, detail="Email is already registered")
+
+        user = User(email=request.email, password_hash=hash_password(request.password))
+        user.profile = UserProfile(
+            full_name=request.full_name,
+            phone_number=request.phone_number,
+            delivery_address=request.delivery_address,
+            city=request.city,
+            dietary_preference=request.dietary_preference,
+            allergens=request.allergens,
+            default_order_budget=request.default_order_budget,
+        )
+        user.cart = Cart()
+        db.add(user)
         db.commit()
         db.refresh(user)
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="Email is already registered") from None
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Registration is temporarily unavailable. Please try again.",
+        ) from None
     return AuthResponse(access_token=create_access_token(user.id), user=_safe_profile(user))
 
 

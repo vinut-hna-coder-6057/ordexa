@@ -16,7 +16,11 @@ export function validateProductionApiUrls(env) {
     const host = url.hostname.toLowerCase()
     const isLoopback = host === 'localhost' || host.endsWith('.localhost') ||
       host.startsWith('127.') || host === '0.0.0.0' || host === '::1' || host === '[::1]'
-    if (url.protocol !== 'https:' || !host || url.username || url.password || url.search || url.hash || isLoopback) {
+    const isPlaceholder = host === 'example' || host.endsWith('.example') ||
+      ['example.com', 'example.net', 'example.org', 'invalid', 'test'].some(
+        (domain) => host === domain || host.endsWith(`.${domain}`),
+      ) || host.includes('placeholder')
+    if (url.protocol !== 'https:' || !host || url.username || url.password || url.search || url.hash || isLoopback || isPlaceholder) {
       throw new Error(`${key} must be a public HTTPS API URL without credentials`)
     }
   }

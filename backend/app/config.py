@@ -53,29 +53,186 @@ def _is_temporary_path(path: Path) -> bool:
 
 
 def validate_production_database_url(value: str | None) -> str:
-    """Require a persistent, absolute, file-backed SQLite Commerce URL."""
+    """Validate durable production DB URLs and require verified MySQL TLS."""
     from sqlalchemy.engine import make_url
 
     if not value:
         raise RuntimeError("Production requires ORDEXA_DATABASE_URL.")
     try:
-        parsed = make_url(value)
+        normalized = normalize_database_url(value)
+        parsed = make_url(normalized)
     except Exception as error:
         raise RuntimeError("Production ORDEXA_DATABASE_URL is invalid.") from error
-    database = parsed.database
+    if parsed.get_backend_name() == "sqlite":
+        database = parsed.database
+        if (
+            not database
+            or database == ":memory:"
+            or parsed.query.get("mode") == "memory"
+        ):
+            raise RuntimeError("Production SQLite requires a file-backed database.")
+        path = Path(database)
+        if not path.is_absolute() or _is_temporary_path(path):
+            raise RuntimeError(
+                "Production SQLite must use an absolute path on persistent storage."
+            )
+        return normalized
+
+    if parsed.get_backend_name() == "mysql" and parsed.drivername == "mysql+pymysql":
+        if not parsed.host or not parsed.database or not parsed.username or not parsed.password:
+            raise RuntimeError(
+                "Production MySQL URL must include a host, database, username, and password."
+            )
+        validate_mysql_ca_certificate(os.getenv("ORDEXA_MYSQL_CA_CERT"))
+        return normalized
+
+    raise RuntimeError(
+        "Production ORDEXA_DATABASE_URL must use persistent SQLite or MySQL with PyMySQL."
+    )
+
+
+def normalize_database_url(value: str) -> str:
+    """Use the installed PyMySQL driver and remove only verified TLS URL hints.
+
+    Aiven's connection strings may carry ``ssl-mode``. TLS is always configured
+    by the CA path environment variable and verified in ``database_connect_args``.
+    """
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(value)
+    if parsed.get_backend_name() != "mysql":
+        return value
+    if parsed.drivername not in {"mysql", "mysql+pymysql"}:
+        raise RuntimeError("MySQL database URLs must use the PyMySQL driver.")
+
+    query = dict(parsed.query)
+    ssl_mode = query.pop("ssl-mode", query.pop("ssl_mode", None))
+    if ssl_mode is not None:
+        if str(ssl_mode).upper() not in {"REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"}:
+            raise RuntimeError("MySQL SSL mode must require certificate-verified TLS.")
+    for option in ("ssl_disabled", "ssl_verify_cert", "ssl_verify_identity"):
+        if option in query:
+            raw = str(query.pop(option)).strip().casefold()
+            if raw in {"1", "true", "yes", "on"} and option == "ssl_disabled":
+                raise RuntimeError("MySQL TLS cannot be disabled.")
+            if raw in {"0", "false", "no", "off"} and option != "ssl_disabled":
+                raise RuntimeError("MySQL certificate verification cannot be disabled.")
+    if any(key in query for key in ("ssl_ca", "ssl_cert", "ssl_key")):
+        raise RuntimeError("Configure MySQL TLS certificates through environment settings.")
+
+    return parsed.set(
+        drivername="mysql+pymysql",
+        query=query,
+    ).render_as_string(hide_password=False)
+
+
+def normalize_commerce_api_base_url(
+    value: str,
+    *,
+    production: bool | None = None,
+) -> str:
+    """Validate and normalize the Commerce URL used by Agent and MCP.
+
+    Render service references expose an internal ``host:port`` value without
+    a scheme. Those addresses use HTTP inside Render's private network. Public
+    production endpoints must use HTTPS; local development may use loopback
+    HTTP.
+    """
+    from urllib.parse import urlsplit
+
+    selected_production = production_mode() if production is None else production
+    candidate = str(value or "").strip().rstrip("/")
+    if not candidate:
+        raise RuntimeError("ORDEXA_API_BASE_URL must identify the Commerce API.")
+
+    if "://" not in candidate:
+        if not selected_production:
+            raise RuntimeError("ORDEXA_API_BASE_URL must be an absolute HTTP(S) URL.")
+        # Render's private service reference is host:port, with a single-label
+        # host. Do not turn arbitrary external cleartext endpoints into HTTP.
+        parsed_hostport = urlsplit(f"//{candidate}")
+        try:
+            port = parsed_hostport.port
+        except ValueError as error:
+            raise RuntimeError("ORDEXA_API_BASE_URL has an invalid port.") from error
+        if (
+            not parsed_hostport.hostname
+            or "." in parsed_hostport.hostname
+            or port is None
+            or parsed_hostport.username
+            or parsed_hostport.password
+            or parsed_hostport.path
+            or parsed_hostport.query
+            or parsed_hostport.fragment
+        ):
+            raise RuntimeError(
+                "Production ORDEXA_API_BASE_URL must be HTTPS or a private host:port service reference."
+            )
+        candidate = f"http://{candidate}"
+
+    parsed = urlsplit(candidate)
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise RuntimeError("ORDEXA_API_BASE_URL has an invalid port.") from error
+    host = (parsed.hostname or "").casefold()
+    loopback = host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
     if (
-        parsed.get_backend_name() != "sqlite"
-        or not database
-        or database == ":memory:"
-        or parsed.query.get("mode") == "memory"
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or (selected_production and loopback)
+        or (parsed.scheme == "http" and selected_production and ("." in host or port is None or loopback))
+        or (parsed.scheme == "http" and not selected_production and not loopback)
     ):
-        raise RuntimeError("Production ORDEXA_DATABASE_URL must use file-backed SQLite.")
-    path = Path(database)
-    if not path.is_absolute() or _is_temporary_path(path):
         raise RuntimeError(
-            "Production ORDEXA_DATABASE_URL must use an absolute path on persistent storage."
+            "ORDEXA_API_BASE_URL must use HTTPS in production, except for Render private host:port references."
         )
-    return value
+    if port is not None and not 1 <= port <= 65535:
+        raise RuntimeError("ORDEXA_API_BASE_URL has an invalid port.")
+    return candidate
+
+
+def validate_mysql_ca_certificate(value: str | Path | None) -> Path:
+    """Require a readable CA file for verified MySQL TLS connections."""
+    if not value:
+        raise RuntimeError("MySQL requires ORDEXA_MYSQL_CA_CERT for TLS verification.")
+    path = Path(value)
+    if not path.is_absolute() or not path.is_file():
+        raise RuntimeError(
+            "ORDEXA_MYSQL_CA_CERT must point to an absolute, readable CA certificate file."
+        )
+    try:
+        with path.open("rb") as certificate:
+            if not certificate.read(1):
+                raise RuntimeError("ORDEXA_MYSQL_CA_CERT must not be empty.")
+    except OSError as error:
+        raise RuntimeError(
+            "ORDEXA_MYSQL_CA_CERT must point to an absolute, readable CA certificate file."
+        ) from error
+    return path
+
+
+def database_connect_args(database_url: str, mysql_ca_cert: str | Path | None = None) -> dict:
+    """Return driver-specific connection options with mandatory MySQL verification."""
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(database_url)
+    if parsed.get_backend_name() == "sqlite":
+        return {"check_same_thread": False, "timeout": 30}
+    if parsed.get_backend_name() == "mysql" and parsed.drivername == "mysql+pymysql":
+        ca_path = validate_mysql_ca_certificate(
+            mysql_ca_cert if mysql_ca_cert is not None else os.getenv("ORDEXA_MYSQL_CA_CERT")
+        )
+        return {
+            "ssl_ca": str(ca_path),
+            "ssl_verify_cert": True,
+            "ssl_verify_identity": True,
+        }
+    return {}
 
 
 def validate_production_checkpoint_path(
@@ -94,11 +251,13 @@ def validate_production_checkpoint_path(
     if commerce_database_url:
         from sqlalchemy.engine import make_url
 
-        commerce_path = Path(make_url(commerce_database_url).database or "").resolve()
-        if resolved == commerce_path:
-            raise RuntimeError(
-                "Production Agent checkpoint storage must be separate from the Commerce database."
-            )
+        commerce = make_url(commerce_database_url)
+        if commerce.get_backend_name() == "sqlite":
+            commerce_path = Path(commerce.database or "").resolve()
+            if resolved == commerce_path:
+                raise RuntimeError(
+                    "Production Agent checkpoint storage must be separate from the Commerce database."
+                )
     return resolved
 
 

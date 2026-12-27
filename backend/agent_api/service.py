@@ -1,8 +1,9 @@
 
 import os
 from pathlib import Path
+import sys
 
-from app.config import load_environment
+from app.config import load_environment, normalize_commerce_api_base_url, production_mode
 from app.evaluation.storage import evaluation_mode_enabled, validate_evaluation_api_base_url
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain.agents import create_agent
@@ -21,9 +22,23 @@ class MCPConnectionError(RuntimeError):
     """The Agent API could not connect to or discover the MCP server."""
 
 
-MCP_PYTHON = str(
-    BACKEND_DIR / ".venv-mcp" / "Scripts" / "python.exe"
-)
+def _resolve_mcp_python() -> str:
+    """Select the MCP dependency environment on Windows or POSIX hosts."""
+    configured = os.getenv("ORDEXA_MCP_PYTHON")
+    if configured:
+        return configured
+    mcp_venv = BACKEND_DIR / ".venv-mcp"
+    candidates = (
+        mcp_venv / "Scripts" / "python.exe",
+        mcp_venv / "bin" / "python",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+MCP_PYTHON = _resolve_mcp_python()
 
 MCP_SERVER = str(
     BACKEND_DIR / "mcp_server" / "server.py"
@@ -214,8 +229,20 @@ async def build_agent(checkpointer, access_token=None, profile=None):
     configured_api_base = os.getenv("ORDEXA_API_BASE_URL")
     if evaluation_mode_enabled():
         commerce_api_base = validate_evaluation_api_base_url(configured_api_base)
+    elif production_mode():
+        commerce_api_base = normalize_commerce_api_base_url(
+            configured_api_base,
+            production=True,
+        )
     else:
-        commerce_api_base = configured_api_base or "http://127.0.0.1:8002"
+        commerce_api_base = (
+            normalize_commerce_api_base_url(
+                configured_api_base,
+                production=False,
+            )
+            if configured_api_base
+            else "http://127.0.0.1:8002"
+        )
 
     # 1. Initialize Gemini
     try:

@@ -8,6 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 DietPreference = Literal["veg", "nonveg", "jain", "eggetarian"]
 
 
+def _normalize_email(value: str) -> str:
+    normalized = value.strip().casefold()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", normalized):
+        raise ValueError("A valid email address is required")
+    return normalized
+
+
 def _validate_allergens(values: list[str]) -> list[str]:
     cleaned = []
     for value in values:
@@ -38,7 +45,11 @@ class UserProfileData(BaseModel):
 class RegisterRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(
+        min_length=8,
+        max_length=128,
+        description="At least 8 characters with lowercase, uppercase, and numeric characters.",
+    )
     phone_number: str | None = Field(default=None, max_length=30)
     delivery_address: str = Field(min_length=5, max_length=300)
     city: str = Field(min_length=2, max_length=100)
@@ -46,13 +57,26 @@ class RegisterRequest(BaseModel):
     allergens: list[str] = Field(default_factory=list, max_length=50)
     default_order_budget: Decimal = Field(default=Decimal("500.00"), gt=0, le=Decimal("1000000"))
 
+    @field_validator("full_name", "delivery_address", "city", mode="before")
+    @classmethod
+    def normalize_nonblank_strings(cls, value: str, info):
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError(f"{info.field_name.replace('_', ' ').capitalize()} is required")
+        return value
+
     @field_validator("email")
     @classmethod
     def normalize_email(cls, value: str) -> str:
-        normalized = value.strip().casefold()
-        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", normalized):
-            raise ValueError("A valid email address is required")
-        return normalized
+        return _normalize_email(value)
+
+    @field_validator("phone_number", mode="before")
+    @classmethod
+    def normalize_phone_number(cls, value: str | None) -> str | None:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     @field_validator("password")
     @classmethod
@@ -68,13 +92,13 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
 
     @field_validator("email")
     @classmethod
     def normalize_email(cls, value: str) -> str:
-        return value.strip().casefold()
+        return _normalize_email(value)
 
 
 class ProfileUpdate(BaseModel):

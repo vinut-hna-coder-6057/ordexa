@@ -9,11 +9,17 @@ from alembic.script import ScriptDirectory
 
 from app.config import cors_origins, production_mode
 from app.evaluation.token_rate_limit import rate_limit_settings
+from app.security import jwt_secret
 from app.routers import auth, cart, dishes, evaluation, orders, restaurants, users
 from app.database import BACKEND_DIR, EVALUATION_MODE, engine
 
 
+DATABASE_DIALECT = engine.dialect.name
+DATABASE_PERSISTENCE = "mysql" if DATABASE_DIALECT == "mysql" else "sqlite"
+
+
 if production_mode():
+    jwt_secret()
     # Invalid production limits fail startup rather than leaving the
     # evaluation-token endpoint unbounded by configuration.
     rate_limit_settings()
@@ -40,8 +46,8 @@ def health_check():
         "service": "Ordexa Commerce API",
         "evaluation_mode": EVALUATION_MODE,
         "database_isolated": EVALUATION_MODE,
-        "persistence": "sqlite",
-        "single_instance_required": True,
+        "persistence": DATABASE_PERSISTENCE,
+        "single_instance_required": DATABASE_DIALECT == "sqlite",
     }
 
 
@@ -84,8 +90,8 @@ def readiness_check():
         "schema_current": True,
         "database_isolated": EVALUATION_MODE,
         "evaluation_mode": EVALUATION_MODE,
-        "persistence": "sqlite",
-        "single_instance_required": True,
+        "persistence": DATABASE_PERSISTENCE,
+        "single_instance_required": DATABASE_DIALECT == "sqlite",
         "service": "Ordexa Commerce API",
     }
 

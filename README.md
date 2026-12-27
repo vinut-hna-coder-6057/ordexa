@@ -88,6 +88,7 @@ The project implements the following commerce operations:
   `get_menu`             Retrieve a restaurant's menu
   `add_to_cart`          Add an item to the authenticated user's cart
   `view_cart`            Inspect the current cart
+  `remove_from_cart`     Remove an item or quantity from the cart
   `preview_order`        Validate and preview an order before placement
   `place_order`          Place an order using a valid confirmation
   `track_order`          Retrieve order status
@@ -130,65 +131,143 @@ database.
 ## Production persistence and deployment
 
 Production mode is selected with `ORDEXA_ENVIRONMENT=production`. Commerce
-and Agent startup then require explicit, absolute, file-backed SQLite paths;
-they fail startup instead of falling back to repository-local or temporary
-storage.
+and Agent require an explicit shared database URL. SQLite remains supported
+for local development and single-instance deployments; Aiven MySQL is the
+recommended Render production database. MySQL URLs use PyMySQL and fail closed
+unless the Aiven CA file is available for certificate and hostname verification.
 
 | Variable | Purpose |
 | --- | --- |
 | `ORDEXA_ENVIRONMENT` | Set to `production` to enable strict startup validation. |
-| `ORDEXA_DATABASE_URL` | Absolute SQLite URL shared by Commerce and Agent, e.g. `sqlite:////var/lib/ordexa/commerce.sqlite3`. |
-| `ORDEXA_CHECKPOINT_DB_PATH` | Absolute Agent checkpoint file, e.g. `/var/lib/ordexa/agent-checkpoints.sqlite3`. |
+| `ORDEXA_DATABASE_URL` | Same URL on Commerce and Agent. For Aiven, use the service connection URL with a MySQL database name. `mysql://` and `mysql+pymysql://` are accepted and normalized to PyMySQL. |
+| `ORDEXA_MYSQL_CA_CERT` | Absolute path to the Aiven project CA PEM file. MySQL connections always verify both the certificate chain and hostname. |
+| `ORDEXA_CHECKPOINT_DB_PATH` | Absolute Agent checkpoint file on a persistent disk, e.g. `/var/data/agent-checkpoints.sqlite3`. It must be separate from the Commerce database. |
 | `ORDEXA_JWT_SECRET` | Existing high-entropy signing secret, at least 32 characters; inject through the deployment secret store. |
-| `GEMINI_API_KEY` | Gemini credential; inject through the deployment secret store. |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini credential; inject through the deployment secret store. |
 | `ORDEXA_CORS_ORIGINS` | Comma-separated exact HTTPS browser origins. |
-| `ORDEXA_API_BASE_URL` | Commerce URL reachable by the Agent and its stdio MCP subprocess. |
+| `ORDEXA_API_BASE_URL` | Commerce URL reachable by Agent and its local stdio MCP subprocess. Render wires its private `host:port`; the application normalizes that to private HTTP. |
+| `ORDEXA_MCP_PYTHON` | Optional MCP interpreter override. Render's Agent build creates `.venv-mcp/bin/python`; Windows development selects `.venv-mcp/Scripts/python.exe`. |
 | `GEMINI_MODEL` | Optional model name; defaults to the configured project model. |
 | `ORDEXA_ACCESS_TOKEN_EXPIRE_MINUTES` | Optional Commerce bearer-token lifetime in minutes. |
-| `ORDEXA_MCP_TRANSPORT` | MCP transport selection; stdio is used by the Agent subprocess. |
-| `ORDEXA_MCP_ALLOWED_HOSTS` | Exact host allowlist when exposing the remote Streamable HTTP MCP transport. |
-| `ORDEXA_MCP_PORT` / `PORT` | Optional remote MCP listener port. |
 | `ORDEXA_ETA_ROAD_DISTANCE_FACTOR` | Optional ETA road-distance multiplier. |
 | `ORDEXA_ETA_AVERAGE_SPEED_KMH` | Optional ETA average travel-speed assumption. |
 | `ORDEXA_EVAL_TOKEN_RATE_LIMIT` | Maximum evaluation-token requests per source IP per window; default `60`. |
 | `ORDEXA_EVAL_TOKEN_RATE_WINDOW_SECONDS` | Fixed-window duration in seconds; default `60`. |
 
-Mount a persistent **local filesystem** volume at `/var/lib/ordexa` for both
-API services. Agent authentication reads Commerce user records, so Agent and
-Commerce must resolve the same Commerce database file. Store the LangGraph
-checkpoint file on the persistent volume too. Do not use an ephemeral
-filesystem, container writable layer, temporary directory, or network
-filesystem for SQLite. The service account must be able to create the parent
-directories and read/write the files.
+### Render services
 
-Ordexa retains SQLite. Run one Commerce replica and one Agent replica on a
-single node with that local persistent volume available to both. Do not run
-multiple independent replicas against the SQLite files; SQLite is not a
-multi-replica database. This repository has no platform-specific deployment
-manifest, so volume attachment, secret injection, process supervision, TLS,
-and service-to-service networking remain platform-specific manual steps.
+The root `render.yaml` defines two paid Render Web Services. Both use the
+`backend` root directory and Python 3.11.11. Commerce installs
+`requirements.txt`, starts with
+`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, and checks
+`/api/v1/ready`. Agent installs
+`agent/requirements.txt -r mcp_server/requirements.txt`, starts with
+`uvicorn agent_api.main:app --host 0.0.0.0 --port $PORT`, and checks
+`/api/v1/assistant/ready`. The Blueprint uses a paid `starter` plan; Render
+free services cannot attach disks and lose local filesystem changes on
+restart, redeploy, or spin-down.
 
-Run migrations from the backend directory in the Commerce deployment
-environment, after configuring `ORDEXA_DATABASE_URL` to the mounted Commerce
-file and before marking Commerce ready:
+Render references Commerce's database URL, JWT secret, and CORS allowlist from
+the Agent service so those values cannot drift independently. Agent's
+`ORDEXA_API_BASE_URL` comes from Commerce's private `hostport`, avoiding a
+public round trip. The application accepts that scheme-less value only as a
+private single-label host with a port and normalizes it to `http://host:port`.
+The frontend continues to use each service's public HTTPS URL.
 
-```powershell
-Set-Location C:\Users\vinut\ordexa\backend
-$env:ORDEXA_ENVIRONMENT = "production"
-# Provide ORDEXA_DATABASE_URL through the platform configuration.
-.\.venv-agent\Scripts\python.exe -m alembic -c alembic.ini upgrade head
+Agent uses MCP over stdio as a subprocess in the Agent service, using the same
+portable Python interpreter as the API. A separate MCP Render service is not
+needed for this architecture. The remote Streamable HTTP mode remains available
+for other clients but is not the Agent transport.
+
+The Agent service has a 1 GB persistent disk mounted at `/var/data`, with
+`ORDEXA_CHECKPOINT_DB_PATH=/var/data/agent-checkpoints.sqlite3`. Keep one Agent
+instance with this disk. The checkpoint file is independent of the Commerce
+database. Commerce stores user, cart, order, and rate-limit state in Aiven
+MySQL, so Commerce needs no local data disk. The platform and application
+configuration must set the exact same `ORDEXA_DATABASE_URL` and JWT secret on
+both APIs. Set Agent's `ORDEXA_API_BASE_URL` to the Commerce service URL that
+Render provides for the deployment.
+
+Upload the Aiven project CA PEM as a Render secret file named `aiven-ca.pem`
+for both API services. The Blueprint sets
+`ORDEXA_MYSQL_CA_CERT=/etc/secrets/aiven-ca.pem`. Fill each `sync: false`
+variable in the Render dashboard; do not add credentials to this repository.
+Set `ORDEXA_CORS_ORIGINS` to the exact Vercel production origin on both APIs.
+Restrict Aiven's allowed source addresses to the Render outbound addresses for
+these services; do not expose the database to unrestricted public sources.
+
+Environment checklist by service:
+
+| Service | Required configuration |
+| --- | --- |
+| Commerce API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; dashboard-provided `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS`; secret file `aiven-ca.pem` with `ORDEXA_MYSQL_CA_CERT=/etc/secrets/aiven-ca.pem`. |
+| Agent API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS` referenced from Commerce; `ORDEXA_API_BASE_URL` referenced from Commerce `hostport`; `ORDEXA_CHECKPOINT_DB_PATH=/var/data/agent-checkpoints.sqlite3`; the same CA secret file/path; dashboard-provided `GEMINI_API_KEY`. |
+| Vercel frontend | `VITE_COMMERCE_API_URL` and `VITE_AGENT_API_URL`, both public HTTPS URLs; root `frontend`; output `dist`. |
+
+`GEMINI_MODEL` and `ORDEXA_MCP_PYTHON` are optional Agent overrides. The API
+token expiration and ETA parameters use their code defaults unless explicitly
+configured. Do not set `ORDEXA_MCP_TRANSPORT` for the Agent's local stdio
+subprocess architecture.
+
+Vercel uses project root `frontend`, install command `npm ci`, build command
+`npm run build`, and output directory `dist`. Set `VITE_COMMERCE_API_URL` and
+`VITE_AGENT_API_URL` to the public HTTPS service URLs. Builds reject missing,
+HTTP, loopback, credential-bearing, and reserved or obvious placeholder URLs.
+Those values are public build-time configuration, not secrets. Set the exact
+Vercel origin (scheme and hostname only) in Commerce's
+`ORDEXA_CORS_ORIGINS`; Render references that same value for Agent.
+
+### Database release and migrations
+
+Application startup never applies migrations. Before the first production
+deployment and each release that changes the schema, verify an Aiven backup,
+review the migration diff, and test the upgrade against an isolated MySQL
+instance. Apply the migration from a controlled environment that has the
+production `ORDEXA_DATABASE_URL` and `ORDEXA_MYSQL_CA_CERT` configured and can
+read the CA file; do not put either secret in command arguments or logs. Run
+from the `backend` root:
+
+```sh
+python -m alembic -c alembic.ini upgrade head
 ```
 
-Alembic and the Commerce API resolve the same configured URL. Commerce
-`/api/v1/ready` requires a reachable database at migration head; `/api/v1/health`
-is liveness only. Agent `/api/v1/assistant/live` is liveness, while
-`/api/v1/assistant/ready` requires the checkpoint store and Agent initialization.
-Keep service ports private behind platform ingress and expose only the frontend
+Then deploy the API code and verify `/api/v1/ready` returns ready before
+routing traffic. Render's Blueprint does not run migrations automatically.
+Keep that step explicit because the external MySQL TLS CA is a service secret
+file, and Render documents pre-deploy commands as running separately from the
+service instance. Use MySQL 8.0.16 or newer so MySQL enforces the order-status
+`CHECK` constraint from migration 0002; earlier MySQL versions parse and ignore
+that constraint. The migration
+`0004_secure_order_approval` intentionally has a forward-only downgrade; use a
+database restore or a new forward migration for recovery, not an assumed
+automatic downgrade. Never run this release command against the local Commerce
+or evaluation databases.
+
+Alembic and Commerce resolve the same configured URL and verified TLS options.
+Commerce `/api/v1/ready` checks database connectivity and migration head;
+`/api/v1/health` is liveness only. Agent `/api/v1/assistant/live` is liveness,
+while `/api/v1/assistant/ready` requires the checkpoint store, Agent
+initialization, and a ready Commerce `/api/v1/ready` response in production.
+Keep API service ports behind platform ingress and expose only the frontend
 origin in CORS.
 
+After deployment, check both readiness URLs before opening the frontend:
+
+```powershell
+Invoke-RestMethod https://<commerce-service>.onrender.com/api/v1/ready
+Invoke-RestMethod https://<agent-service>.onrender.com/api/v1/assistant/ready
+```
+
+Then smoke-test registration/login, profile retrieval and preference update,
+restaurant search, menu retrieval, cart add/update/remove, order preview,
+checkout approval and acknowledgement, placement, tracking, and cancellation
+using a synthetic account and a controlled test destination. Confirm the
+browser's Commerce and Agent requests succeed under the configured exact CORS
+origin. Do not use a real delivery order for this smoke test.
+
 Evaluation-token rate limits use the migrated
-`evaluation_token_rate_limits` table in Commerce SQLite. Atomic upserts share
-the quota across workers/processes on the same local database. The limiter
+`evaluation_token_rate_limits` table in Commerce. SQLite and MySQL each use an
+atomic dialect-specific upsert so quota is shared across processes. The limiter
 applies only to `POST /api/eval/token`; it does not limit login or unrelated
 Commerce/Agent routes. It stores an HMAC of the source IP and does not trust
 client-supplied forwarded headers. Behind a proxy, requests are keyed by the
@@ -202,18 +281,23 @@ directory. The local development URL used during testing is
 
 ## Testing
 
-Run verification from PowerShell:
+Run backend and frontend verification from PowerShell:
 
 ```powershell
 Set-Location C:\Users\vinut\ordexa\backend
 .\.venv-agent\Scripts\python.exe -m pytest -q
-.\.venv-agent\Scripts\python.exe -m py_compile app\config.py app\database.py app\main.py app\evaluation\token_rate_limit.py app\routers\evaluation.py agent_api\main.py migrations\env.py migrations\versions\0005_evaluation_token_rate_limit.py
 .\.venv-agent\Scripts\python.exe -m pip check
 git -C .. diff --check
 Set-Location ..\frontend
 npm test
+# Set both VITE_*_API_URL values to the deployed HTTPS API URLs first.
 npm run build
 ```
+
+Also check the MCP virtual environment with
+`backend/.venv-mcp/Scripts/python.exe -m pip check` on Windows. A MySQL offline
+migration compile does not establish a real server or TLS connection; validate
+against an isolated MySQL instance before the production release.
 
 Migration tests use temporary SQLite files. Do not enable production mode for
 tests unless every production path points to the intended mounted volume.

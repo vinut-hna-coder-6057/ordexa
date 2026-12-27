@@ -11,11 +11,10 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from app.security import create_access_token
+from agent_api.service import MCP_PYTHON, MCP_SERVER
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-MCP_PYTHON = BACKEND_DIR / ".venv-mcp" / "Scripts" / "python.exe"
-MCP_SERVER = BACKEND_DIR / "mcp_server" / "server.py"
 
 
 def _free_local_port():
@@ -25,7 +24,7 @@ def _free_local_port():
 
 
 def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
-    assert MCP_PYTHON.is_file(), "The MCP virtualenv is required for remote contract tests"
+    assert Path(MCP_PYTHON).is_file(), "The MCP virtualenv is required for remote contract tests"
     secret = secrets.token_urlsafe(48)
     monkeypatch.setenv("ORDEXA_JWT_SECRET", secret)
     token = create_access_token("remote-contract-test-user")
@@ -39,7 +38,7 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
         "ORDEXA_MCP_ALLOWED_HOSTS": f"mcp.example.test,127.0.0.1:{port}",
     })
     process = subprocess.Popen(
-        [str(MCP_PYTHON), str(MCP_SERVER)],
+        [MCP_PYTHON, MCP_SERVER],
         cwd=BACKEND_DIR,
         env=child_env,
         stdout=subprocess.DEVNULL,

@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.security import decode_access_token
-from app.config import cors_origins
+from app.config import cors_origins, load_environment, normalize_commerce_api_base_url, production_mode
 from mcp_server.config import remote_http_settings
 from mcp_server.health import CommerceReadinessMiddleware
 from mcp_server.responses import (
@@ -28,9 +28,15 @@ from mcp.server import MCPServer
 mcp = MCPServer("Ordexa")
 logger = logging.getLogger("ordexa-mcp-server")
 
-API_BASE_URL = os.getenv(
-    "ORDEXA_API_BASE_URL",
-    "http://127.0.0.1:8002"
+load_environment()
+_configured_api_base = os.getenv("ORDEXA_API_BASE_URL")
+API_BASE_URL = (
+    normalize_commerce_api_base_url(
+        _configured_api_base,
+        production=production_mode(),
+    )
+    if _configured_api_base or production_mode()
+    else "http://127.0.0.1:8002"
 )
 _request_access_token: ContextVar[str | None] = ContextVar(
     "ordexa_mcp_access_token", default=None
@@ -556,8 +562,10 @@ class BearerTokenMiddleware:
 if __name__ == "__main__":
     if os.getenv("ORDEXA_MCP_TRANSPORT", "stdio").casefold() == "streamable-http":
         import uvicorn
+        from app.security import jwt_secret
         from mcp.server.transport_security import TransportSecuritySettings
 
+        jwt_secret()
         mcp_host, mcp_port, allowed_hosts = remote_http_settings()
         remote_app = mcp.streamable_http_app(
             transport_security=TransportSecuritySettings(

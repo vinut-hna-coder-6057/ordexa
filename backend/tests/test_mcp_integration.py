@@ -14,12 +14,11 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from agent_api.service import MCP_PYTHON, MCP_SERVER
 from app.database import get_db
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-MCP_PYTHON = BACKEND_DIR / ".venv-mcp" / "Scripts" / "python.exe"
-MCP_SERVER = BACKEND_DIR / "mcp_server" / "server.py"
 
 
 def _payload(value):
@@ -96,7 +95,7 @@ class GuidedToolModel(BaseChatModel):
 
 
 def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeypatch):
-    assert MCP_PYTHON.is_file(), "Create backend/.venv-mcp first"
+    assert Path(MCP_PYTHON).is_file(), "Create the MCP virtualenv first"
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

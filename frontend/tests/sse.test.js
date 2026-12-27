@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { consumeSseChunk } from '../src/api/sse.js'
 import { streamMessage } from '../src/api/agentApi.js'
-import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, commerceApi, mutationOutcomeUnknown, notifyCartChanged, placeOrder } from '../src/api/commerceApi.js'
+import { acknowledgeOrder, approveOrder, CART_CHANGE_KEY, commerceApi, getCommerceError, mutationOutcomeUnknown, notifyCartChanged, placeOrder } from '../src/api/commerceApi.js'
 
 test('SSE parser preserves partial frames until the next chunk', () => {
   const first = consumeSseChunk('', 'event: text\ndata: {"text":"Hello"}\n\nevent: tool_start\ndata: {"name":"get_menu"}')
@@ -61,6 +61,16 @@ test('mutation errors are separated from outcomes that may have reached Commerce
   assert.equal(mutationOutcomeUnknown({}), true)
   assert.equal(mutationOutcomeUnknown({ response: { status: 503 } }), true)
   assert.equal(mutationOutcomeUnknown({ response: { status: 409 } }), false)
+})
+
+test('Commerce validation errors identify the rejected field without exposing request values', () => {
+  const message = getCommerceError({ response: { data: { detail: [
+    { loc: ['body', 'password'], msg: 'Value error, Password must contain lowercase, uppercase, and numeric characters', input: 'secret-value' },
+    { loc: ['body', 'delivery_address'], msg: 'String should have at least 5 characters', input: 'private address' },
+  ] } } })
+  assert.match(message, /Password: Password must contain lowercase, uppercase, and numeric characters/)
+  assert.match(message, /Delivery address: String should have at least 5 characters/)
+  assert.doesNotMatch(message, /secret-value|private address/)
 })
 
 test('streamMessage sends the authenticated session and exposes text/tool events in order', async () => {

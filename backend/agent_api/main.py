@@ -12,13 +12,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse
 import json
+import httpx
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.auth import bearer_scheme, get_current_user
+from app.security import jwt_secret
 from app.config import (
     cors_origins,
     load_environment,
+    normalize_commerce_api_base_url,
     production_mode,
     validate_production_checkpoint_path,
 )
@@ -40,6 +43,8 @@ from agent_api.service import (
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_environment()
+if production_mode():
+    jwt_secret()
 NORMAL_CHECKPOINT_DB_PATH = BACKEND_DIR / "data" / "ordexa_checkpoints.sqlite3"
 configured_checkpoint_path = os.getenv(CHECKPOINT_ENV_NAME)
 if production_mode():
@@ -57,6 +62,20 @@ CHECKPOINT_DB_PATH = resolve_checkpoint_path(
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ordexa-agent-api")
+
+
+async def _commerce_is_ready() -> bool:
+    try:
+        commerce_base_url = normalize_commerce_api_base_url(
+            os.getenv("ORDEXA_API_BASE_URL"),
+            production=True,
+        )
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            response = await client.get(f"{commerce_base_url}/api/v1/ready")
+        payload = response.json()
+        return response.status_code == 200 and isinstance(payload, dict) and payload.get("ready") is True
+    except Exception:
+        return False
 
 
 def _safe_error_message(error: Exception) -> str:
@@ -331,22 +350,24 @@ app.add_middleware(
 async def health_check(request: Request):
 
     agent_ready = request.app.state.agent is not None
+    commerce_ready = await _commerce_is_ready() if production_mode() else True
 
     body = {
-        "status": "healthy" if agent_ready else "unavailable",
+        "status": "healthy" if agent_ready and commerce_ready else "unavailable",
         "service": "Ordexa Agent API",
         "agent_ready": agent_ready,
+        "commerce_ready": commerce_ready,
         "evaluation_mode": EVALUATION_MODE,
         "storage_isolated": (
             EVALUATION_MODE
             and CHECKPOINT_DB_PATH == expected_evaluation_checkpoint(EVALUATION_DATA_DIR)
         ),
     }
-    if not agent_ready:
-        body["failure_stage"] = getattr(
-            request.app.state,
-            "agent_failure",
-            "agent_initialization",
+    if not agent_ready or not commerce_ready:
+        body["failure_stage"] = (
+            getattr(request.app.state, "agent_failure", "agent_initialization")
+            if not agent_ready
+            else "commerce_readiness"
         )
         return JSONResponse(status_code=503, content=body)
     return body

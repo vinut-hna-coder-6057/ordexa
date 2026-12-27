@@ -16,12 +16,11 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from agent_api import main as agent_api
+from agent_api.service import MCP_PYTHON, MCP_SERVER
 from app.database import get_db
 
 
 BACKEND_DIR = agent_api.BACKEND_DIR
-MCP_PYTHON = BACKEND_DIR / ".venv-mcp" / "Scripts" / "python.exe"
-MCP_SERVER = BACKEND_DIR / "mcp_server" / "server.py"
 
 
 @pytest.fixture

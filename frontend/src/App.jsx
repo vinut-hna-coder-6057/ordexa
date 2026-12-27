@@ -53,4 +53,6 @@ function AuthenticatedWorkspace({ user, logout }) {
   </div>
 }
 
-export default function App() { return <BrowserRouter><AuthProvider><Workspace /></AuthProvider></BrowserRouter> }
+export default function App() {
+  return <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><AuthProvider><Workspace /></AuthProvider></BrowserRouter>
+}
