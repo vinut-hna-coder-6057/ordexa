@@ -1,159 +1,84 @@
-# Ordexa --- Architecture and Request Flow
+# Ordexa — Architecture
 
-## 1. High-level architecture
+## 1. System Overview
 
-``` mermaid
+Ordexa follows a modular architecture consisting of a React frontend, separate Agent and Commerce APIs, MCP-based tool orchestration, and independent persistence layers.
+
+## 2. Architecture Diagram
+
+```mermaid
 flowchart TD
-    U[User] --> FE[Genie Web Frontend]
-    FE --> API[Agent API - FastAPI]
-    API --> AG[Gemini-powered Agent]
-    AG --> OR[Agent Orchestration]
-    OR --> MC[MCP Client]
-    MC --> MT[Typed MCP Tools]
-    MT --> CO[Twiggy Commerce API]
-    CO --> US[User and Profile Services]
-    CO --> RS[Restaurant and Menu Catalogue]
-    CO --> CA[Cart Services]
-    CO --> OD[Order and Confirmation Services]
-    CO --> TR[Tracking and Cancellation]
-    CO --> DB[(Database)]
-    CO --> MT
-    MT --> MC
-    MC --> AG
-    AG --> API
-    API --> FE
+    U[User] --> FE[React + Vite Frontend]
+    FE --> AA[Agent API - FastAPI]
+    FE --> CA[Commerce API - FastAPI]
+    AA --> AI[Gemini]
+    AA --> MCP[MCP Server - stdio]
+    MCP --> CA
+    CA --> DB[(TiDB Cloud)]
+    AA --> PG[(Neon PostgreSQL)]
 ```
 
-## 2. Component boundaries
+## 3. Core Components
 
-### Frontend
+| Component | Responsibility |
+|---|---|
+| React + Vite | User interface, authentication, ordering and assistant interaction |
+| Agent API | Conversation handling, Gemini integration and tool orchestration |
+| MCP Server | Exposes structured commerce tools to the AI agent |
+| Commerce API | Authentication, cart, menu, order processing and business validation |
+| TiDB Cloud | Persistent commerce data |
+| Neon PostgreSQL | Agent conversation checkpoints |
 
-The frontend owns presentation and user interaction. It displays the
-conversation, tool activity, cart information, and order-related
-information. It should not be treated as the authority for business
-constraints.
+## 4. MCP Tools
 
-### Agent API
+The Agent accesses commerce functionality through nine MCP tools:
 
-The Agent API receives frontend requests and coordinates the
-conversational workflow. It provides the boundary between the browser
-and the Agent runtime.
+- `search_restaurants`
+- `get_menu`
+- `add_to_cart`
+- `view_cart`
+- `remove_from_cart`
+- `preview_order`
+- `place_order`
+- `track_order`
+- `cancel_order`
 
-### Agent and orchestration
+The deployed Agent manages the MCP server as a request-scoped stdio subprocess. MCP tools communicate with the Commerce API, which remains responsible for business logic and data changes.
 
-The Agent interprets natural-language intent, determines which
-information is missing, asks clarification questions, and selects tools.
-It should report tool outcomes faithfully and must not claim a commerce
-action succeeded when the tool reports failure.
+## 5. Key Workflows
 
-### MCP client and tools
+**Conversational ordering:**
+1. User sends a request through the frontend.
+2. Agent API processes it using Gemini.
+3. Agent invokes the appropriate MCP tool.
+4. MCP communicates with the Commerce API.
+5. Results return to the Agent and frontend.
 
-The MCP integration exposes commerce operations through typed tool
-contracts. Tool calls are the controlled interface used by the Agent to
-request commerce actions.
+**Checkout:**
+1. User reviews the cart.
+2. Commerce API generates an order preview.
+3. User explicitly confirms the order.
+4. Commerce API validates and processes the order.
 
-### Commerce API
+## 6. Deployment
 
-Commerce is authoritative for authentication, authorization,
-persistence, and business rules. It validates operations independently
-of the Agent's instructions.
+| Service | Platform |
+|---|---|
+| Frontend | Vercel |
+| Agent API | Render |
+| Commerce API | Render |
+| Commerce database | TiDB Cloud |
+| Agent checkpoints | Neon PostgreSQL |
 
-## 3. MCP tool contract
+- Frontend: https://ordexa-gamma.vercel.app/
+- Agent API: https://ordexa-agent.onrender.com
+- Commerce API: https://ordexa-commerce.onrender.com
 
-  -----------------------------------------------------------------------
-  Tool                    Input intent            Expected responsibility
-  ----------------------- ----------------------- -----------------------
-  `search_restaurants`    Search criteria         Return matching
-                                                  restaurants
+## 7. Design Principles
 
-  `get_menu`              Restaurant identifier   Return menu information
-
-  `add_to_cart`           Item and quantity       Validate and add to the
-                                                  user's cart
-
-  `view_cart`             Authenticated user      Return the user's cart
-                          context                 
-
-  `preview_order`         Proposed order details  Validate and create a
-                                                  confirmation reference
-
-  `place_order`           Valid confirmation      Place the approved
-                          reference               order
-
-  `track_order`           Order reference         Return the order's
-                                                  current status
-
-  `cancel_order`          Order reference         Cancel when allowed by
-                                                  the order state
-  -----------------------------------------------------------------------
-
-The authenticated user context must be applied consistently so one user
-cannot access another user's cart or order.
-
-## 4. Order approval sequence
-
-``` mermaid
-sequenceDiagram
-    participant User
-    participant Agent
-    participant MCP
-    participant Commerce
-
-    User->>Agent: Request an order
-    Agent->>MCP: Search/menu/cart tools
-    MCP->>Commerce: Validated commerce requests
-    Commerce-->>MCP: Tool results
-    MCP-->>Agent: Results
-    Agent-->>User: Show cart and ask for approval
-    User->>Agent: Approve preview
-    Agent->>MCP: preview_order
-    MCP->>Commerce: Validate proposed order
-    Commerce-->>MCP: Preview and confirmation reference
-    MCP-->>Agent: Preview result
-    Agent-->>User: Present order preview
-    User->>Agent: Explicitly confirm placement
-    Agent->>MCP: place_order with confirmation
-    MCP->>Commerce: Validate confirmation and place
-    Commerce-->>MCP: Authoritative placement result
-    MCP-->>Agent: Placement result
-    Agent-->>User: Report confirmed outcome
-```
-
-The implementation should preserve the distinction between previewing an
-order and placing it. A preview is not a placed order.
-
-## 5. Constraint enforcement
-
-The Agent may help explain restrictions and ask clarifying questions,
-but Commerce must enforce critical constraints at the point of
-operation. This reduces the risk that prompt injection, model mistakes,
-or misleading conversational context can bypass policy.
-
-Examples include:
-
--   Authenticated user ownership.
--   Dietary and allergen validation.
--   Budget checks and required acknowledgements.
--   Confirmation validity and expiry.
--   Order-state rules for tracking and cancellation.
-
-## 6. Evaluation isolation
-
-The official integration evaluation uses dedicated local services and a
-dedicated SQLite database/checkpoint store. The evaluation environment
-uses separate ports from normal development services.
-
-  -----------------------------------------------------------------------------------------------
-  Service                             Evaluation address
-  ----------------------------------- -----------------------------------------------------------
-  Commerce API                        `http://127.0.0.1:8102`
-
-  Agent API                           `http://127.0.0.1:8103`
-
-  Evaluation database                 `backend/data/evaluation/ordexa_eval.sqlite3`
-
-  Evaluation checkpoints              `backend/data/evaluation/ordexa_eval_checkpoints.sqlite3`
-  -----------------------------------------------------------------------------------------------
-
-Do not point evaluation runs at the normal development database. Keep
-secrets outside documentation and source control.
+- Separation of AI orchestration and commerce business logic.
+- Structured MCP tool execution.
+- User-scoped commerce operations.
+- Server-side validation and explicit checkout approval.
+- Independent persistence for commerce data and agent checkpoints.
+- Independently deployable backend services.
