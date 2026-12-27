@@ -23,7 +23,7 @@ from mcp_server.responses import (
     order_response as validate_order_response,
     preview_response as validate_preview_response,
 )
-from mcp.server import MCPServer
+from mcp.server.mcpserver import MCPServer
 
 mcp = MCPServer("Ordexa")
 logger = logging.getLogger("ordexa-mcp-server")

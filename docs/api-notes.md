@@ -2,10 +2,11 @@
 
 ## 1. Overview
 
-Ordexa uses two FastAPI services:
+Ordexa uses separate Commerce and Agent FastAPI services plus an MCP ASGI service:
 
 - **Commerce API:** Authentication, user profiles, restaurants, dishes, carts and orders.
 - **Agent API:** AI conversations, streaming responses and assistant health checks.
+- **Remote MCP:** The nine commerce tools over authenticated Streamable HTTP, separate from the Agent's stdio MCP subprocess.
 
 Base URLs:
 
@@ -13,6 +14,7 @@ Base URLs:
 |---|---|
 | Commerce API | `https://ordexa-commerce.onrender.com` |
 | Agent API | `https://ordexa-agent.onrender.com` |
+| Remote MCP | Render-assigned hostname; endpoint path `/mcp` |
 
 Authenticated endpoints use:
 
@@ -121,7 +123,9 @@ The Agent uses nine MCP tools to interact with Commerce functionality.
 | `track_order` | `GET /api/v1/orders/{order_id}` |
 | `cancel_order` | `POST /api/v1/orders/{order_id}/cancel` |
 
-MCP tools are structured tool interfaces, not separate HTTP endpoints exposed by the Agent API. The deployed Agent manages its MCP server through request-scoped stdio execution.
+The Agent uses the MCP server as a request-scoped stdio subprocess; this transport is unchanged. A separate Render service named `ordexa-mcp` runs the same implementation over Streamable HTTP for remote MCP clients. The MCP endpoint is `/mcp` (also accepts `/mcp/`) and requires `Authorization: Bearer <Commerce-issued user access token>`. The server validates the JWT and forwards that request's token to Commerce, which resolves the user and enforces cart/order ownership.
+
+The remote service readiness path is `/health/ready`; it returns ready only when Commerce `/api/v1/ready` reports ready. The Render service uses `ORDEXA_MCP_TRANSPORT=streamable-http`, `ORDEXA_ENVIRONMENT=production`, and `ORDEXA_API_BASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS` references to the Commerce service. `ORDEXA_MCP_ALLOWED_HOSTS` must contain the exact Render-assigned MCP hostname. After Render assigns that hostname, enter it in the MCP service's environment settings without scheme or path. Do not configure a shared static access token for remote users.
 
 ## 5. Authentication and Checkout
 

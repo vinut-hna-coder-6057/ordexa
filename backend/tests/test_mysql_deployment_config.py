@@ -50,12 +50,13 @@ def test_local_commerce_api_base_url_allows_only_loopback_http():
         normalize_commerce_api_base_url("http://commerce.example.com:8002", production=False)
 
 
-def test_render_blueprint_has_two_services_and_shared_agent_configuration():
+def test_render_blueprint_has_three_services_and_shared_configuration():
     blueprint = yaml.safe_load((BACKEND_DIR.parent / "render.yaml").read_text(encoding="utf-8"))
     services = {service["name"]: service for service in blueprint["services"]}
-    assert set(services) == {"ordexa-commerce", "ordexa-agent"}
+    assert set(services) == {"ordexa-commerce", "ordexa-agent", "ordexa-mcp"}
     commerce = services["ordexa-commerce"]
     agent = services["ordexa-agent"]
+    mcp = services["ordexa-mcp"]
     commerce_vars = {item["key"]: item for item in commerce["envVars"]}
     agent_vars = {item["key"]: item for item in agent["envVars"]}
     assert "preDeployCommand" not in commerce
@@ -73,6 +74,22 @@ def test_render_blueprint_has_two_services_and_shared_agent_configuration():
         assert agent_vars[name]["fromService"]["envVarKey"] == name
         assert agent_vars[name]["fromService"]["name"] == "ordexa-commerce"
         assert commerce_vars[name].get("sync") is False
+
+    mcp_vars = {item["key"]: item for item in mcp["envVars"]}
+    assert mcp["rootDir"] == "backend"
+    assert mcp["healthCheckPath"] == "/health/ready"
+    assert mcp["startCommand"] == "python mcp_server/server.py"
+    assert "mcp_server/requirements.txt" in mcp["buildCommand"]
+    assert "pip install -r requirements.txt" in mcp["buildCommand"]
+    assert mcp_vars["ORDEXA_MCP_TRANSPORT"]["value"] == "streamable-http"
+    assert mcp_vars["ORDEXA_ENVIRONMENT"]["value"] == "production"
+    assert mcp_vars["ORDEXA_API_BASE_URL"]["fromService"]["name"] == "ordexa-commerce"
+    assert mcp_vars["ORDEXA_API_BASE_URL"]["fromService"]["envVarKey"] == "RENDER_EXTERNAL_HOSTNAME"
+    assert mcp_vars["ORDEXA_JWT_SECRET"]["fromService"]["name"] == "ordexa-commerce"
+    assert mcp_vars["ORDEXA_JWT_SECRET"]["fromService"]["envVarKey"] == "ORDEXA_JWT_SECRET"
+    assert mcp_vars["ORDEXA_CORS_ORIGINS"]["fromService"]["name"] == "ordexa-commerce"
+    assert mcp_vars["ORDEXA_CORS_ORIGINS"]["fromService"]["envVarKey"] == "ORDEXA_CORS_ORIGINS"
+    assert mcp_vars["ORDEXA_MCP_ALLOWED_HOSTS"]["sync"] is False
 
 
 def test_tidb_url_is_normalized_and_requires_verified_mysql_ca(monkeypatch, tmp_path):

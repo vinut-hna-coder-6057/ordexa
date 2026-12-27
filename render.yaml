@@ -62,3 +62,36 @@ services:
           type: web
           name: ordexa-commerce
           envVarKey: ORDEXA_CORS_ORIGINS
+
+  - type: web
+    name: ordexa-mcp
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt && python -m pip install -r mcp_server/requirements.txt
+    startCommand: python mcp_server/server.py
+    healthCheckPath: /health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: ORDEXA_ENVIRONMENT
+        value: production
+      - key: ORDEXA_MCP_TRANSPORT
+        value: streamable-http
+      - key: ORDEXA_API_BASE_URL
+        fromService:
+          type: web
+          name: ordexa-commerce
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
+      - key: ORDEXA_JWT_SECRET
+        fromService:
+          type: web
+          name: ordexa-commerce
+          envVarKey: ORDEXA_JWT_SECRET
+      - key: ORDEXA_CORS_ORIGINS
+        fromService:
+          type: web
+          name: ordexa-commerce
+          envVarKey: ORDEXA_CORS_ORIGINS
+      - key: ORDEXA_MCP_ALLOWED_HOSTS
+        sync: false

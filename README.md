@@ -13,6 +13,7 @@ The application combines a Gemini-powered Agent, typed MCP tools, and a Commerce
 | Web frontend | Vercel | https://ordexa-gamma.vercel.app/ |
 | Commerce API | Render | https://ordexa-commerce.onrender.com |
 | Agent API | Render | https://ordexa-agent.onrender.com |
+| Remote MCP | Render service configured in `render.yaml`; hostname assigned by Render |
 
 ### Health and readiness endpoints
 
@@ -67,9 +68,7 @@ The FastAPI Agent service interprets natural-language requests, coordinates mode
 
 **4. MCP integration**
 
-The Agent launches its MCP server as a request-scoped stdio subprocess. The MCP tools communicate with Commerce through its API.
-
-The current Agent architecture does not require a separately deployed MCP Render service. A Streamable HTTP transport is also available in the implementation for other clients.
+The Agent launches its MCP server as a request-scoped stdio subprocess. Separately, `render.yaml` configures `ordexa-mcp` to run the same server using Streamable HTTP for remote MCP clients. Its MCP endpoint is `/mcp`, protected by Commerce-compatible user bearer tokens; `/health/ready` checks Commerce readiness. The remote service hostname is assigned by Render and must be entered into its `ORDEXA_MCP_ALLOWED_HOSTS` setting after service creation.
 
 **5. Persistence**
 
@@ -94,7 +93,7 @@ Ordexa implements nine commerce operations as typed MCP tools.
 | `track_order` | Retrieve order status |
 | `cancel_order` | Request cancellation where permitted |
 
-Tool execution is mediated by the Agent. Commerce validates operations and enforces the relevant business constraints.
+The Agent and authenticated remote MCP clients can invoke these tools. Commerce validates operations and enforces the relevant business constraints.
 
 ## Technology Stack
 
@@ -146,6 +145,15 @@ cd ordexa
 The backend is located in `backend/`.
 
 Install the dependencies using the repository's dependency files and configure the required environment variables using the relevant `.env.example` files.
+
+The Agent client and MCP server require separate Python environments: `langchain-mcp-adapters` constrains the Agent environment to MCP SDK 1.x, while the MCP server uses SDK 2.4.0. Create the server environment from `backend/` so `agent_api.service` selects it for the stdio subprocess:
+
+```powershell
+.venv\Scripts\python.exe -m venv .venv-mcp
+.venv-mcp\Scripts\python.exe -m pip install -r mcp_server/requirements.txt
+```
+
+On Linux, use `.venv/bin/python -m venv .venv-mcp` and `.venv-mcp/bin/python -m pip install -r mcp_server/requirements.txt`. Run the server directly with the MCP environment's interpreter when testing it locally. Render's Agent build creates and installs this same separate `.venv-mcp` environment.
 
 Do not commit `.env` files or expose API keys, database credentials or JWT secrets.
 
@@ -203,7 +211,7 @@ Never put real secrets in this README, GitHub commits, screenshots or issue repo
 
 ## Production Deployment
 
-Ordexa uses separate hosting services for the frontend, Commerce API and Agent API.
+Ordexa uses separate hosting services for the frontend, Commerce API, Agent API and remote MCP server.
 
 ### Deployment architecture
 
@@ -211,7 +219,8 @@ Ordexa uses separate hosting services for the frontend, Commerce API and Agent A
 |---|---|---|
 | Frontend | Vercel | Root: `frontend`, output: `dist` |
 | Commerce API | Render | FastAPI Web Service |
-| Agent API | Render | FastAPI Web Service |
+| Agent API | Render | FastAPI Web Service; its MCP subprocess remains stdio |
+| Remote MCP | Render | Streamable HTTP MCP Web Service at `/mcp` |
 | Commerce database | TiDB Cloud | MySQL-compatible persistence |
 | Agent checkpoints | Neon PostgreSQL | LangGraph checkpoint persistence |
 
@@ -256,6 +265,19 @@ Readiness endpoint:
 `/api/v1/assistant/ready`
 
 The Agent uses the Commerce service through its public HTTPS URL and launches the MCP server using stdio.
+
+### Render Remote MCP
+
+`render.yaml` defines a separate `ordexa-mcp` Web Service. It installs both backend and MCP requirements in the same Python environment and starts `python mcp_server/server.py` with `ORDEXA_MCP_TRANSPORT=streamable-http`.
+
+- MCP endpoint: `https://<Render-assigned-ordexa-mcp-host>/mcp`
+- Readiness endpoint: `https://<Render-assigned-ordexa-mcp-host>/health/ready`
+- Authentication: `Authorization: Bearer <Commerce-issued user access token>`
+- Commerce URL and JWT secret are referenced from `ordexa-commerce` in the Render blueprint. The secret value is not copied into this repository.
+- `ORDEXA_CORS_ORIGINS` is referenced from Commerce to preserve the configured exact browser-origin allowlist.
+- After Render assigns the MCP hostname, set `ORDEXA_MCP_ALLOWED_HOSTS` in that service's dashboard to the exact hostname (host only, without scheme or path). Keep the configured exact-host validation enabled.
+
+This service is independent of the Agent's stdio subprocess. Deploying the remote service does not change the Agent transport. The configured service is not considered live until Render deploys it and the readiness and authenticated MCP discovery checks succeed.
 
 ### Database configuration
 

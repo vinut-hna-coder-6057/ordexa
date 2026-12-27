@@ -12,8 +12,10 @@ flowchart TD
     FE --> AA[Agent API - FastAPI]
     FE --> CA[Commerce API - FastAPI]
     AA --> AI[Gemini]
-    AA --> MCP[MCP Server - stdio]
+    AA --> MCP[MCP Server - stdio subprocess]
     MCP --> CA
+    RC[Remote MCP Client] --> RMCP[ordexa-mcp - Streamable HTTP]
+    RMCP --> CA
     CA --> DB[(TiDB Cloud)]
     AA --> PG[(Neon PostgreSQL)]
 ```
@@ -43,7 +45,9 @@ The Agent accesses commerce functionality through nine MCP tools:
 - `track_order`
 - `cancel_order`
 
-The deployed Agent manages the MCP server as a request-scoped stdio subprocess. MCP tools communicate with the Commerce API, which remains responsible for business logic and data changes.
+The Agent manages its MCP server as a request-scoped stdio subprocess. The separate `ordexa-mcp` Render service runs the same MCP implementation using Streamable HTTP at `/mcp`. Both transports call Commerce, which remains responsible for business logic and data changes. Remote MCP requests require a Commerce-compatible per-user bearer token; the token is forwarded to Commerce for user and ownership enforcement.
+
+The remote MCP service's `/health/ready` endpoint checks the Commerce `/api/v1/ready` endpoint. Render's `ORDEXA_MCP_ALLOWED_HOSTS` must contain the exact hostname assigned to `ordexa-mcp`.
 
 ## 5. Key Workflows
 
@@ -67,12 +71,14 @@ The deployed Agent manages the MCP server as a request-scoped stdio subprocess. 
 | Frontend | Vercel |
 | Agent API | Render |
 | Commerce API | Render |
+| Remote MCP | Render, Streamable HTTP |
 | Commerce database | TiDB Cloud |
 | Agent checkpoints | Neon PostgreSQL |
 
 - Frontend: https://ordexa-gamma.vercel.app/
 - Agent API: https://ordexa-agent.onrender.com
 - Commerce API: https://ordexa-commerce.onrender.com
+- Remote MCP endpoint: Render-assigned hostname, path `/mcp` (configured in `render.yaml`; verify after deployment)
 
 ## 7. Design Principles
 

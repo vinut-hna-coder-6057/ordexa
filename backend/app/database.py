@@ -19,6 +19,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'data' / 'ordexa_commerce.sqlite3').as_posix()}"
 EVALUATION_MODE = evaluation_mode_enabled()
 PRODUCTION_MODE = production_mode()
+MYSQL_POOL_RECYCLE_SECONDS = 300
 
 
 def resolve_configured_database_url() -> str:
@@ -50,7 +51,7 @@ engine_options["connect_args"] = database_connect_args(
     os.getenv("ORDEXA_MYSQL_CA_CERT"),
 )
 if DATABASE_URL.startswith("mysql+"):
-    engine_options["pool_recycle"] = 1800
+    engine_options["pool_recycle"] = MYSQL_POOL_RECYCLE_SECONDS
 
 engine = create_engine(DATABASE_URL, **engine_options)
 if DATABASE_URL.startswith("sqlite"):
