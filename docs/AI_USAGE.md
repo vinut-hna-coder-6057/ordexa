@@ -1,7 +1,60 @@
-# AI usage record
+# AI Usage Documentation
 
-Ordexa uses a language model through the Agent API to interpret natural-language food requests and produce conversational responses. LangGraph coordinates the interaction and calls the MCP tools for supported restaurant, menu, cart, preview, placement, tracking, and cancellation operations.
+## 1. Overview
 
-The model is not the authority for a user's identity, permissions, dish price, cart total, dietary/allergen enforcement, order approval, order state, or delivery ETA. Commerce validates those operations and supplies the data used by the Agent. The frontend does not send credentials to the model.
+Ordexa uses generative AI to provide a conversational food-ordering experience. The AI assistant understands user requests, identifies relevant actions and interacts with commerce functionality through MCP tools.
 
-AI assistance was also used during development to inspect code, propose focused changes, and draft regression tests and documentation. Changes were reviewed against the existing service boundaries and tests. This record does not claim that every generated conversational response or all 40 official evaluation intents have been verified. A live official-intent evaluation was not run as part of this work.
+## 2. AI Technologies
+
+| Technology | Purpose |
+|---|---|
+| Gemini | Natural-language understanding and assistant response generation |
+| Model Context Protocol (MCP) | Structured tool integration between the Agent and Commerce API |
+| FastAPI | Agent service and tool orchestration |
+
+## 3. AI Capabilities
+
+The AI assistant supports:
+
+- Understanding natural-language food and restaurant requests.
+- Restaurant discovery and menu exploration.
+- Selecting appropriate commerce tools based on user intent.
+- Cart management and order-preview interactions.
+- Assisting with order tracking and eligible cancellations.
+- Communicating tool results in conversational responses.
+
+## 4. Tool Usage
+
+The Agent uses nine MCP tools:
+
+1. `search_restaurants`
+2. `get_menu`
+3. `add_to_cart`
+4. `view_cart`
+5. `remove_from_cart`
+6. `preview_order`
+7. `place_order`
+8. `track_order`
+9. `cancel_order`
+
+The AI selects tools based on the user's request. The Commerce API performs business validation and handles authoritative data operations.
+
+## 5. Human Approval and Validation
+
+AI-generated responses do not independently authorize purchases.
+
+- Users can review order details before checkout.
+- Order placement requires explicit user confirmation.
+- The Commerce API validates commerce operations.
+- Business rules and persistent state changes remain backend-controlled.
+
+## 6. Data Handling
+
+- Agent conversation checkpoints are maintained separately from commerce data.
+- Commerce operations use authenticated, user-scoped API workflows.
+- AI orchestration is separated from direct database operations.
+- API credentials and environment secrets are maintained through deployment environment variables rather than committed source files.
+
+## 7. Summary
+
+AI in Ordexa acts as a conversational interface and orchestration layer. Gemini interprets user requests, MCP provides structured access to commerce operations, and the Commerce API ensures that business rules and order processing remain under backend control.
