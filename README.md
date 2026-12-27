@@ -132,20 +132,24 @@ database.
 
 Production mode is selected with `ORDEXA_ENVIRONMENT=production`. Commerce
 and Agent require an explicit shared database URL. SQLite remains supported
-for local development and single-instance deployments; Aiven MySQL is the
-recommended Render production database. MySQL URLs use PyMySQL and fail closed
-unless the Aiven CA file is available for certificate and hostname verification.
+for local development and isolated tests; a MySQL-compatible TiDB Cloud Starter
+instance can back the Render deployment. MySQL URLs use PyMySQL and fail closed
+unless `ORDEXA_MYSQL_CA_CERT` points to a readable CA bundle for certificate
+and hostname verification.
 
 | Variable | Purpose |
 | --- | --- |
 | `ORDEXA_ENVIRONMENT` | Set to `production` to enable strict startup validation. |
-| `ORDEXA_DATABASE_URL` | Same URL on Commerce and Agent. For Aiven, use the service connection URL with a MySQL database name. `mysql://` and `mysql+pymysql://` are accepted and normalized to PyMySQL. |
-| `ORDEXA_MYSQL_CA_CERT` | Absolute path to the Aiven project CA PEM file. MySQL connections always verify both the certificate chain and hostname. |
-| `ORDEXA_CHECKPOINT_DB_PATH` | Absolute Agent checkpoint file on a persistent disk, e.g. `/var/data/agent-checkpoints.sqlite3`. It must be separate from the Commerce database. |
+| `ORDEXA_DATABASE_URL` | Same URL on Commerce and Agent. For TiDB Cloud Starter, use the host and port 4000 from its Connect dialog, its instance-prefixed username, and the chosen database name. `mysql://` and `mysql+pymysql://` are accepted and normalized to PyMySQL. |
+| `ORDEXA_MYSQL_CA_CERT` | Absolute path to the TiDB Cloud CA root PEM or trusted system CA bundle. Connections always verify both the certificate chain and hostname. |
+| `ORDEXA_CHECKPOINT_DATABASE_URL` | Agent-only Neon PostgreSQL URL for LangGraph checkpoints. Require `sslmode=verify-full`; use Neon's pooled endpoint for runtime. It is separate from TiDB's `ORDEXA_DATABASE_URL`. |
+| `ORDEXA_CHECKPOINT_DATABASE_DIRECT_URL` | Direct Neon PostgreSQL URL used only by the controlled checkpoint-schema setup command. Require `sslmode=verify-full`; do not use it for Agent runtime. |
+| `ORDEXA_CHECKPOINT_DB_PATH` | Optional local/evaluation SQLite checkpoint path. Production Agent ignores this and requires `ORDEXA_CHECKPOINT_DATABASE_URL`. |
+| `LANGGRAPH_STRICT_MSGPACK` | Set to `true` for strict checkpoint deserialization in deployed services. |
 | `ORDEXA_JWT_SECRET` | Existing high-entropy signing secret, at least 32 characters; inject through the deployment secret store. |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini credential; inject through the deployment secret store. |
 | `ORDEXA_CORS_ORIGINS` | Comma-separated exact HTTPS browser origins. |
-| `ORDEXA_API_BASE_URL` | Commerce URL reachable by Agent and its local stdio MCP subprocess. Render wires its private `host:port`; the application normalizes that to private HTTP. |
+| `ORDEXA_API_BASE_URL` | Commerce URL reachable by Agent and its local stdio MCP subprocess. Render Free uses Commerce's public hostname over HTTPS. |
 | `ORDEXA_MCP_PYTHON` | Optional MCP interpreter override. Render's Agent build creates `.venv-mcp/bin/python`; Windows development selects `.venv-mcp/Scripts/python.exe`. |
 | `GEMINI_MODEL` | Optional model name; defaults to the configured project model. |
 | `ORDEXA_ACCESS_TOKEN_EXPIRE_MINUTES` | Optional Commerce bearer-token lifetime in minutes. |
@@ -156,58 +160,74 @@ unless the Aiven CA file is available for certificate and hostname verification.
 
 ### Render services
 
-The root `render.yaml` defines two paid Render Web Services. Both use the
+The root `render.yaml` defines two Render Free Web Services. Both use the
 `backend` root directory and Python 3.11.11. Commerce installs
 `requirements.txt`, starts with
 `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, and checks
 `/api/v1/ready`. Agent installs
 `agent/requirements.txt -r mcp_server/requirements.txt`, starts with
 `uvicorn agent_api.main:app --host 0.0.0.0 --port $PORT`, and checks
-`/api/v1/assistant/ready`. The Blueprint uses a paid `starter` plan; Render
-free services cannot attach disks and lose local filesystem changes on
-restart, redeploy, or spin-down.
+`/api/v1/assistant/ready`. Render Free has an ephemeral filesystem and cannot
+attach persistent disks; checkpoints therefore use Neon PostgreSQL.
 
-Render references Commerce's database URL, JWT secret, and CORS allowlist from
-the Agent service so those values cannot drift independently. Agent's
-`ORDEXA_API_BASE_URL` comes from Commerce's private `hostport`, avoiding a
-public round trip. The application accepts that scheme-less value only as a
-private single-label host with a port and normalizes it to `http://host:port`.
-The frontend continues to use each service's public HTTPS URL.
+Render references Commerce's TiDB URL, JWT secret, and CORS allowlist from the
+Agent service so those values cannot drift independently. Agent's
+`ORDEXA_API_BASE_URL` comes from Commerce's `RENDER_EXTERNAL_HOSTNAME` and is
+normalized to HTTPS. Free services cannot receive private network traffic, so Agent and its
+MCP subprocess call Commerce through its public HTTPS URL.
 
 Agent uses MCP over stdio as a subprocess in the Agent service, using the same
 portable Python interpreter as the API. A separate MCP Render service is not
 needed for this architecture. The remote Streamable HTTP mode remains available
 for other clients but is not the Agent transport.
 
-The Agent service has a 1 GB persistent disk mounted at `/var/data`, with
-`ORDEXA_CHECKPOINT_DB_PATH=/var/data/agent-checkpoints.sqlite3`. Keep one Agent
-instance with this disk. The checkpoint file is independent of the Commerce
-database. Commerce stores user, cart, order, and rate-limit state in Aiven
-MySQL, so Commerce needs no local data disk. The platform and application
-configuration must set the exact same `ORDEXA_DATABASE_URL` and JWT secret on
-both APIs. Set Agent's `ORDEXA_API_BASE_URL` to the Commerce service URL that
-Render provides for the deployment.
+Agent checkpoints are stored in Neon PostgreSQL using LangGraph's official
+`AsyncPostgresSaver`. Commerce user, cart, order, and rate-limit data remains
+in TiDB Cloud MySQL. Set Agent's `ORDEXA_CHECKPOINT_DATABASE_URL` to the Neon
+pooled URL with `sslmode=verify-full`; do not reuse `ORDEXA_DATABASE_URL`.
+The runtime does not create or migrate checkpoint tables. Before deploying
+Agent, run the controlled schema setup command below from an environment with
+`ORDEXA_CHECKPOINT_DATABASE_DIRECT_URL` set to Neon's direct URL. The setup
+includes concurrent index creation, so it must not use Neon's transaction-mode
+pooler.
 
-Upload the Aiven project CA PEM as a Render secret file named `aiven-ca.pem`
+Existing SQLite conversation checkpoints are not migrated. Conversations from
+the old SQLite checkpoint file will not be available in the production Neon
+store after cutover; users start new production sessions.
+
+Upload the TiDB Cloud CA root PEM (ISRG Root X1 for Starter's public endpoint)
+as a Render secret file named `tidb-ca.pem`
 for both API services. The Blueprint sets
-`ORDEXA_MYSQL_CA_CERT=/etc/secrets/aiven-ca.pem`. Fill each `sync: false`
+`ORDEXA_MYSQL_CA_CERT=/etc/secrets/tidb-ca.pem`. Fill each `sync: false`
 variable in the Render dashboard; do not add credentials to this repository.
 Set `ORDEXA_CORS_ORIGINS` to the exact Vercel production origin on both APIs.
-Restrict Aiven's allowed source addresses to the Render outbound addresses for
-these services; do not expose the database to unrestricted public sources.
+Add the Render outbound addresses to the TiDB Cloud IP access list. Do not
+expose the database to unrestricted public sources.
 
 Environment checklist by service:
 
 | Service | Required configuration |
 | --- | --- |
-| Commerce API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; dashboard-provided `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS`; secret file `aiven-ca.pem` with `ORDEXA_MYSQL_CA_CERT=/etc/secrets/aiven-ca.pem`. |
-| Agent API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS` referenced from Commerce; `ORDEXA_API_BASE_URL` referenced from Commerce `hostport`; `ORDEXA_CHECKPOINT_DB_PATH=/var/data/agent-checkpoints.sqlite3`; the same CA secret file/path; dashboard-provided `GEMINI_API_KEY`. |
+| Commerce API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; dashboard-provided `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS`; secret file `tidb-ca.pem` with `ORDEXA_MYSQL_CA_CERT=/etc/secrets/tidb-ca.pem`. |
+| Agent API | Render `PORT`; `PYTHON_VERSION`; `ORDEXA_ENVIRONMENT=production`; `ORDEXA_DATABASE_URL`, `ORDEXA_JWT_SECRET`, and `ORDEXA_CORS_ORIGINS` referenced from Commerce; `ORDEXA_API_BASE_URL` referenced from Commerce `RENDER_EXTERNAL_HOSTNAME`; `ORDEXA_CHECKPOINT_DATABASE_URL` from Neon; `LANGGRAPH_STRICT_MSGPACK=true`; the same `tidb-ca.pem` path; dashboard-provided `GEMINI_API_KEY`. |
 | Vercel frontend | `VITE_COMMERCE_API_URL` and `VITE_AGENT_API_URL`, both public HTTPS URLs; root `frontend`; output `dist`. |
 
 `GEMINI_MODEL` and `ORDEXA_MCP_PYTHON` are optional Agent overrides. The API
 token expiration and ETA parameters use their code defaults unless explicitly
 configured. Do not set `ORDEXA_MCP_TRANSPORT` for the Agent's local stdio
 subprocess architecture.
+
+To initialize or advance the checkpoint schema, inject Neon's direct
+connection URL as `ORDEXA_CHECKPOINT_DATABASE_DIRECT_URL` in a controlled
+environment and run from `backend`:
+
+```powershell
+python -m agent_api.setup_checkpoint_schema
+```
+
+This explicit command is not run by application startup. Use a dedicated
+Neon database and role for checkpoint tables. Do not put either Neon URL in a
+command-line argument or print it in logs.
 
 Vercel uses project root `frontend`, install command `npm ci`, build command
 `npm run build`, and output directory `dist`. Set `VITE_COMMERCE_API_URL` and
@@ -220,8 +240,8 @@ Vercel origin (scheme and hostname only) in Commerce's
 ### Database release and migrations
 
 Application startup never applies migrations. Before the first production
-deployment and each release that changes the schema, verify an Aiven backup,
-review the migration diff, and test the upgrade against an isolated MySQL
+deployment and each release that changes the schema, verify a TiDB Cloud backup,
+review the migration diff, and test the upgrade against an isolated TiDB/MySQL
 instance. Apply the migration from a controlled environment that has the
 production `ORDEXA_DATABASE_URL` and `ORDEXA_MYSQL_CA_CERT` configured and can
 read the CA file; do not put either secret in command arguments or logs. Run
@@ -231,13 +251,18 @@ from the `backend` root:
 python -m alembic -c alembic.ini upgrade head
 ```
 
-Then deploy the API code and verify `/api/v1/ready` returns ready before
-routing traffic. Render's Blueprint does not run migrations automatically.
-Keep that step explicit because the external MySQL TLS CA is a service secret
-file, and Render documents pre-deploy commands as running separately from the
-service instance. Use MySQL 8.0.16 or newer so MySQL enforces the order-status
-`CHECK` constraint from migration 0002; earlier MySQL versions parse and ignore
-that constraint. The migration
+For TiDB Cloud Starter, check `SELECT @@GLOBAL.tidb_enable_check_constraint;`
+before migration 0002. TiDB documents this global variable as OFF by default;
+the order-status `CHECK` is only enforced when it is ON. Enable it through the
+TiDB administrator/configuration path before migration if it is not already ON,
+then verify it. Do not assume the application DB user can change this global
+setting. The API also validates status transitions, but that does not replace
+the database constraint. After migration, deploy the API code and verify
+`/api/v1/ready` returns ready before routing traffic. Render's Blueprint does
+not run migrations automatically.
+
+TiDB Cloud Starter can close idle connections after five minutes, so SQLAlchemy
+uses `pool_pre_ping` and a 300-second recycle interval. The migration
 `0004_secure_order_approval` intentionally has a forward-only downgrade; use a
 database restore or a new forward migration for recovery, not an assumed
 automatic downgrade. Never run this release command against the local Commerce

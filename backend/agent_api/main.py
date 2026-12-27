@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse
 import json
 import httpx
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from fastapi.security import HTTPAuthorizationCredentials
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.auth import bearer_scheme, get_current_user
 from app.security import jwt_secret
@@ -23,9 +23,9 @@ from app.config import (
     load_environment,
     normalize_commerce_api_base_url,
     production_mode,
-    validate_production_checkpoint_path,
+    validate_checkpoint_database_url,
 )
-from app.database import DATABASE_URL, EVALUATION_MODE
+from app.database import EVALUATION_MODE
 from app.evaluation.storage import (
     CHECKPOINT_ENV_NAME,
     EVALUATION_DATA_DIR,
@@ -47,17 +47,26 @@ if production_mode():
     jwt_secret()
 NORMAL_CHECKPOINT_DB_PATH = BACKEND_DIR / "data" / "ordexa_checkpoints.sqlite3"
 configured_checkpoint_path = os.getenv(CHECKPOINT_ENV_NAME)
-if production_mode():
-    configured_checkpoint_path = str(
-        validate_production_checkpoint_path(
-            configured_checkpoint_path, DATABASE_URL
-        )
-    )
+if production_mode() and not EVALUATION_MODE:
+    configured_checkpoint_path = None
 CHECKPOINT_DB_PATH = resolve_checkpoint_path(
     configured_checkpoint_path,
     NORMAL_CHECKPOINT_DB_PATH,
     evaluation_mode=EVALUATION_MODE,
 )
+
+
+def _configured_checkpoint_database_url() -> str | None:
+    value = os.getenv("ORDEXA_CHECKPOINT_DATABASE_URL")
+    if EVALUATION_MODE:
+        return None
+    if production_mode():
+        return validate_checkpoint_database_url(value, production=True)
+    return (
+        validate_checkpoint_database_url(value)
+        if value
+        else None
+    )
 
 
 logging.basicConfig(level=logging.INFO)
@@ -80,7 +89,14 @@ async def _commerce_is_ready() -> bool:
 
 def _safe_error_message(error: Exception) -> str:
     message = str(error)
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ORDEXA_DATABASE_URL",
+        "ORDEXA_CHECKPOINT_DATABASE_URL",
+        "ORDEXA_CHECKPOINT_DATABASE_DIRECT_URL",
+        "ORDEXA_JWT_SECRET",
+    ):
         secret = os.getenv(name)
         if secret:
             message = message.replace(secret, "[REDACTED]")
@@ -93,7 +109,14 @@ def _safe_error_traceback(error: Exception) -> str:
     details = "".join(
         traceback.format_exception(type(error), error, error.__traceback__)
     )
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ORDEXA_DATABASE_URL",
+        "ORDEXA_CHECKPOINT_DATABASE_URL",
+        "ORDEXA_CHECKPOINT_DATABASE_DIRECT_URL",
+        "ORDEXA_JWT_SECRET",
+    ):
         secret = os.getenv(name)
         if secret:
             details = details.replace(secret, "[REDACTED]")
@@ -108,17 +131,71 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Ordexa Agent API...")
     app.state.agent = None
     app.state.checkpointer = None
-    app.state.agent_failure = "sqlite_checkpoint_initialization"
+    checkpoint_url = None
+    checkpoint_failure = (
+        "postgres_checkpoint_initialization"
+        if production_mode() and not EVALUATION_MODE
+        else "sqlite_checkpoint_initialization"
+    )
     startup_yielded = False
 
     try:
-        CHECKPOINT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        async with AsyncSqliteSaver.from_conn_string(
-            str(CHECKPOINT_DB_PATH)
-        ) as checkpointer:
+        checkpoint_url = _configured_checkpoint_database_url()
+        checkpoint_failure = (
+            "postgres_checkpoint_initialization"
+            if checkpoint_url
+            else "sqlite_checkpoint_initialization"
+        )
+
+        @asynccontextmanager
+        async def checkpoint_context():
+            if checkpoint_url:
+                from psycopg.rows import dict_row
+                from psycopg_pool import AsyncConnectionPool
+                from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+                from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+                pool = AsyncConnectionPool(
+                    conninfo=checkpoint_url,
+                    min_size=1,
+                    max_size=5,
+                    timeout=10,
+                    max_idle=240,
+                    max_lifetime=1800,
+                    kwargs={
+                        "autocommit": True,
+                        "row_factory": dict_row,
+                        "prepare_threshold": 0,
+                    },
+                    open=False,
+                )
+                try:
+                    await pool.open(wait=True, timeout=10)
+                    checkpointer = AsyncPostgresSaver(
+                        pool,
+                        serde=JsonPlusSerializer(allowed_msgpack_modules=None),
+                    )
+                    # Setup is intentionally performed only by the separately
+                    # controlled schema command, never by application startup.
+                    async for _ in checkpointer.alist(
+                        {"configurable": {"thread_id": "__ordexa_readiness_probe__"}},
+                        limit=1,
+                    ):
+                        break
+                    yield checkpointer
+                finally:
+                    await pool.close()
+            else:
+                CHECKPOINT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+                async with AsyncSqliteSaver.from_conn_string(
+                    str(CHECKPOINT_DB_PATH)
+                ) as checkpointer:
+                    await checkpointer.setup()
+                    yield checkpointer
+
+        async with checkpoint_context() as checkpointer:
             app.state.checkpointer = checkpointer
             try:
-                await checkpointer.setup()
                 try:
                     app.state.agent = await build_agent(checkpointer)
                     app.state.agent_failure = None
@@ -141,9 +218,9 @@ async def lifespan(app: FastAPI):
                     )
             except Exception as error:
                 app.state.agent = None
-                app.state.agent_failure = "sqlite_checkpoint_initialization"
+                app.state.agent_failure = checkpoint_failure
                 logger.error(
-                    "SQLite checkpoint initialization failed (%s): %s",
+                    "Checkpoint initialization failed (%s): %s",
                     type(error).__name__,
                     _safe_error_message(error),
                 )
@@ -155,9 +232,9 @@ async def lifespan(app: FastAPI):
             raise
         app.state.agent = None
         app.state.checkpointer = None
-        app.state.agent_failure = "sqlite_checkpoint_initialization"
+        app.state.agent_failure = checkpoint_failure
         logger.error(
-            "SQLite checkpoint startup failed (%s): %s",
+            "Checkpoint startup failed (%s): %s",
             type(error).__name__,
             _safe_error_message(error),
         )
@@ -395,6 +472,7 @@ async def chat(
             "gemini_initialization": "Gemini initialization failed.",
             "mcp_connection": "MCP server connection or tool discovery failed.",
             "sqlite_checkpoint_initialization": "SQLite checkpoint initialization failed.",
+            "postgres_checkpoint_initialization": "PostgreSQL checkpoint storage is unavailable or not initialized.",
         }.get(failure, "Ordexa AI agent is currently unavailable.")
         raise HTTPException(
             status_code=503,

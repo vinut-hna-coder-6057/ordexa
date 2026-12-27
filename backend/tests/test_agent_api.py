@@ -401,6 +401,97 @@ def test_agent_factory_routes_evaluation_mcp_to_isolated_commerce(monkeypatch):
     assert captured["ordexa"]["env"]["ORDEXA_API_BASE_URL"] == "http://127.0.0.1:8102"
 
 
+def test_agent_factory_passes_public_production_commerce_url_to_mcp(monkeypatch):
+    from agent_api import service
+
+    captured = {}
+    monkeypatch.delenv("ORDEXA_EVALUATION_MODE", raising=False)
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "production")
+    monkeypatch.setenv("ORDEXA_API_BASE_URL", "ordexa-commerce.onrender.com")
+    monkeypatch.setenv("ORDEXA_JWT_SECRET", "k7Vq2mN9xL4pR8tW3yB6cF1hJ5sD0aZq")
+    monkeypatch.setattr(service, "ChatGoogleGenerativeAI", lambda **kwargs: CountingModel())
+
+    class CaptureClient:
+        def __init__(self, servers):
+            captured.update(servers)
+
+        async def get_tools(self):
+            raise RuntimeError("Stop after capturing MCP configuration")
+
+    monkeypatch.setattr(service, "MultiServerMCPClient", CaptureClient)
+
+    async def build_and_capture():
+        async with AsyncSqliteSaver.from_conn_string(":memory:") as checkpointer:
+            await checkpointer.setup()
+            try:
+                await service.build_agent(checkpointer, access_token="test-access-token")
+            except service.MCPConnectionError:
+                pass
+
+    asyncio.run(build_and_capture())
+    mcp_env = captured["ordexa"]["env"]
+    assert mcp_env["ORDEXA_API_BASE_URL"] == "https://ordexa-commerce.onrender.com"
+    assert mcp_env["ORDEXA_ENVIRONMENT"] == "production"
+    assert mcp_env["ORDEXA_ACCESS_TOKEN"] == "test-access-token"
+
+
+def test_production_postgres_checkpoint_lifespan_probes_without_running_setup(
+    monkeypatch,
+):
+    from langgraph.checkpoint.postgres import aio as postgres_aio
+    import psycopg_pool
+
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "production")
+    monkeypatch.delenv("ORDEXA_EVALUATION_MODE", raising=False)
+    monkeypatch.setenv(
+        "ORDEXA_CHECKPOINT_DATABASE_URL",
+        "postgresql://checkpoint:synthetic-password@"
+        "ep-test-pooler.us-east-2.aws.neon.tech/checkpoints?sslmode=verify-full",
+    )
+    captured = {}
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            captured["pool_kwargs"] = kwargs
+
+        async def open(self, *, wait, timeout):
+            captured["opened"] = (wait, timeout)
+
+        async def close(self):
+            captured["closed"] = True
+
+    class FakeSaver:
+        def __init__(self, pool, *, serde):
+            captured["pool"] = pool
+            captured["serde"] = serde
+
+        async def setup(self):
+            raise AssertionError("Application startup must not run checkpoint DDL.")
+
+        async def alist(self, config, *, limit):
+            captured["probe"] = (config, limit)
+            if False:
+                yield None
+
+    monkeypatch.setattr(psycopg_pool, "AsyncConnectionPool", FakePool)
+    monkeypatch.setattr(postgres_aio, "AsyncPostgresSaver", FakeSaver)
+
+    async def build_test_agent(checkpointer, **kwargs):
+        return object()
+
+    monkeypatch.setattr(agent_api, "build_agent", build_test_agent)
+
+    with TestClient(agent_api.app):
+        assert agent_api.app.state.agent is not None
+        assert agent_api.app.state.checkpointer is not None
+
+    assert captured["opened"] == (True, 10)
+    assert captured["pool_kwargs"]["conninfo"].startswith("postgresql://")
+    assert captured["pool_kwargs"]["max_size"] == 5
+    assert captured["probe"][0]["configurable"]["thread_id"] == "__ordexa_readiness_probe__"
+    assert captured["closed"] is True
+
+
 def test_agent_system_prompt_requires_unavailable_eta_clarification():
     from agent_api.service import SYSTEM_PROMPT
 

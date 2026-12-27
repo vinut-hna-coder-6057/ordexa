@@ -92,10 +92,11 @@ def validate_production_database_url(value: str | None) -> str:
 
 
 def normalize_database_url(value: str) -> str:
-    """Use the installed PyMySQL driver and remove only verified TLS URL hints.
+    """Use PyMySQL and remove only verified TLS URL hints.
 
-    Aiven's connection strings may carry ``ssl-mode``. TLS is always configured
-    by the CA path environment variable and verified in ``database_connect_args``.
+    MySQL-compatible provider URLs may carry ``ssl-mode``. TLS is always
+    configured by the CA path environment variable and verified in
+    ``database_connect_args``.
     """
     from sqlalchemy.engine import make_url
 
@@ -148,27 +149,39 @@ def normalize_commerce_api_base_url(
     if "://" not in candidate:
         if not selected_production:
             raise RuntimeError("ORDEXA_API_BASE_URL must be an absolute HTTP(S) URL.")
-        # Render's private service reference is host:port, with a single-label
-        # host. Do not turn arbitrary external cleartext endpoints into HTTP.
+        # Render Free cannot receive private traffic, so its Agent must use the
+        # public service hostname. Public hostnames are upgraded to HTTPS;
+        # only Render's single-label host:port references use private HTTP.
         parsed_hostport = urlsplit(f"//{candidate}")
         try:
             port = parsed_hostport.port
         except ValueError as error:
             raise RuntimeError("ORDEXA_API_BASE_URL has an invalid port.") from error
         if (
-            not parsed_hostport.hostname
-            or "." in parsed_hostport.hostname
-            or port is None
-            or parsed_hostport.username
-            or parsed_hostport.password
-            or parsed_hostport.path
-            or parsed_hostport.query
-            or parsed_hostport.fragment
+            parsed_hostport.hostname
+            and "." in parsed_hostport.hostname
+            and not parsed_hostport.username
+            and not parsed_hostport.password
+            and not parsed_hostport.path
+            and not parsed_hostport.query
+            and not parsed_hostport.fragment
         ):
-            raise RuntimeError(
-                "Production ORDEXA_API_BASE_URL must be HTTPS or a private host:port service reference."
-            )
-        candidate = f"http://{candidate}"
+            candidate = f"https://{candidate}"
+        else:
+            if (
+                not parsed_hostport.hostname
+                or "." in parsed_hostport.hostname
+                or port is None
+                or parsed_hostport.username
+                or parsed_hostport.password
+                or parsed_hostport.path
+                or parsed_hostport.query
+                or parsed_hostport.fragment
+            ):
+                raise RuntimeError(
+                    "Production ORDEXA_API_BASE_URL must be HTTPS or a Render host:port service reference."
+                )
+            candidate = f"http://{candidate}"
 
     parsed = urlsplit(candidate)
     try:
@@ -259,6 +272,45 @@ def validate_production_checkpoint_path(
                     "Production Agent checkpoint storage must be separate from the Commerce database."
                 )
     return resolved
+
+
+def validate_checkpoint_database_url(
+    value: str | None,
+    *,
+    production: bool = False,
+    direct: bool = False,
+) -> str:
+    """Validate a separate PostgreSQL URL for LangGraph checkpoints.
+
+    The runtime URL may use Neon's pooled hostname. The controlled setup URL
+    must be direct because the saver setup includes CREATE INDEX CONCURRENTLY.
+    TLS certificate and hostname validation are mandatory in every mode.
+    """
+    from sqlalchemy.engine import make_url
+
+    if not value:
+        raise RuntimeError("ORDEXA_CHECKPOINT_DATABASE_URL is required.")
+    try:
+        parsed = make_url(value)
+    except Exception as error:
+        raise RuntimeError("Checkpoint PostgreSQL URL is invalid.") from error
+    if (
+        parsed.get_backend_name() != "postgresql"
+        or parsed.drivername != "postgresql"
+        or not parsed.host
+        or not parsed.database
+        or not parsed.username
+        or not parsed.password
+    ):
+        raise RuntimeError("Checkpoint URL must identify a PostgreSQL database and credentials.")
+    sslmode = parsed.query.get("sslmode")
+    if isinstance(sslmode, tuple) or str(sslmode or "").casefold() != "verify-full":
+        raise RuntimeError("Checkpoint PostgreSQL requires sslmode=verify-full.")
+    if direct and "pooler" in parsed.host.casefold():
+        raise RuntimeError("Checkpoint schema setup requires Neon's direct connection URL.")
+    if production and parsed.get_backend_name() == "sqlite":
+        raise RuntimeError("Production checkpoints require durable PostgreSQL storage.")
+    return value
 
 
 def initialize_sqlite_parent(database_url: str) -> None:

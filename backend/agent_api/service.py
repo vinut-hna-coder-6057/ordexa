@@ -262,6 +262,9 @@ async def build_agent(checkpointer, access_token=None, profile=None):
     mcp_env = {
         "ORDEXA_API_BASE_URL": commerce_api_base,
     }
+    configured_environment = os.getenv("ORDEXA_ENVIRONMENT")
+    if configured_environment:
+        mcp_env["ORDEXA_ENVIRONMENT"] = configured_environment
     jwt_secret = os.getenv("ORDEXA_JWT_SECRET")
     if jwt_secret:
         mcp_env["ORDEXA_JWT_SECRET"] = jwt_secret

@@ -15,6 +15,7 @@ from app.config import (
     normalize_database_url,
     validate_production_database_url,
 )
+from app.database import MYSQL_POOL_RECYCLE_SECONDS
 from app.evaluation.token_rate_limit import _mysql_quota_upsert
 from agent_api import service as agent_service
 
@@ -62,22 +63,25 @@ def test_render_blueprint_has_two_services_and_shared_agent_configuration():
     assert commerce["healthCheckPath"] == "/api/v1/ready"
     assert agent["startCommand"].endswith("--port $PORT")
     assert agent["healthCheckPath"] == "/api/v1/assistant/ready"
-    assert agent["disk"]["mountPath"] == "/var/data"
-    assert agent_vars["ORDEXA_CHECKPOINT_DB_PATH"]["value"] == "/var/data/agent-checkpoints.sqlite3"
-    assert agent_vars["ORDEXA_API_BASE_URL"]["fromService"]["property"] == "hostport"
+    assert "disk" not in agent
+    assert agent_vars["ORDEXA_CHECKPOINT_DATABASE_URL"]["sync"] is False
+    assert agent_vars["LANGGRAPH_STRICT_MSGPACK"]["value"] == "true"
+    assert commerce_vars["ORDEXA_MYSQL_CA_CERT"]["value"] == "/etc/secrets/tidb-ca.pem"
+    assert agent_vars["ORDEXA_MYSQL_CA_CERT"]["value"] == commerce_vars["ORDEXA_MYSQL_CA_CERT"]["value"]
+    assert agent_vars["ORDEXA_API_BASE_URL"]["fromService"]["envVarKey"] == "RENDER_EXTERNAL_HOSTNAME"
     for name in ("ORDEXA_DATABASE_URL", "ORDEXA_JWT_SECRET", "ORDEXA_CORS_ORIGINS"):
         assert agent_vars[name]["fromService"]["envVarKey"] == name
         assert agent_vars[name]["fromService"]["name"] == "ordexa-commerce"
         assert commerce_vars[name].get("sync") is False
 
 
-def test_mysql_url_is_normalized_and_requires_verified_aiven_ca(monkeypatch, tmp_path):
-    ca_file = tmp_path / "aiven-ca.pem"
+def test_tidb_url_is_normalized_and_requires_verified_mysql_ca(monkeypatch, tmp_path):
+    ca_file = tmp_path / "tidb-ca.pem"
     ca_file.write_text("synthetic test CA", encoding="ascii")
     monkeypatch.setenv("ORDEXA_MYSQL_CA_CERT", str(ca_file))
     configured = (
-        "mysql://synthetic-user:synthetic-password@mysql.example.test:23145/ordexa"
-        "?charset=utf8mb4&ssl-mode=REQUIRED"
+        "mysql://synthetic-user:synthetic-password@tidb.example.test:4000/ordexa"
+        "?charset=utf8mb4&ssl-mode=VERIFY_IDENTITY"
     )
 
     normalized = validate_production_database_url(configured)
@@ -137,15 +141,19 @@ def test_mysql_rate_limit_uses_atomic_duplicate_key_update():
     assert "VALUES(window_start)" in sql
 
 
-def test_alembic_compiles_full_chain_for_mysql_without_connecting(tmp_path):
-    ca_file = tmp_path / "offline-aiven-ca.pem"
+def test_tidb_starter_pool_recycles_before_five_minute_idle_disconnect():
+    assert MYSQL_POOL_RECYCLE_SECONDS == 300
+
+
+def test_alembic_compiles_full_chain_for_tidb_mysql_without_connecting(tmp_path):
+    ca_file = tmp_path / "offline-tidb-ca.pem"
     ca_file.write_text("synthetic test CA", encoding="ascii")
     environment = os.environ.copy()
     environment.update(
         {
             "ORDEXA_ENVIRONMENT": "production",
             "ORDEXA_DATABASE_URL": (
-                "mysql://offline-user:offline-password@127.0.0.1:3306/ordexa_offline"
+                "mysql://offline-user:offline-password@tidb.example.test:4000/ordexa_offline"
                 "?charset=utf8mb4&ssl-mode=VERIFY_IDENTITY"
             ),
             "ORDEXA_MYSQL_CA_CERT": str(ca_file),
@@ -164,6 +172,8 @@ def test_alembic_compiles_full_chain_for_mysql_without_connecting(tmp_path):
     assert result.returncode == 0, "MySQL offline migration compilation failed."
     assert "CREATE TABLE users" in result.stdout
     assert "CREATE TABLE evaluation_token_rate_limits" in result.stdout
+    assert "ck_orders_status" in result.stdout
+    assert "CHECK" in result.stdout
     assert "0005_evaluation_token_rate_limit" in result.stdout
     assert "offline-password" not in result.stdout + result.stderr
 
