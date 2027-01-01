@@ -234,7 +234,7 @@ def test_cross_user_preview_ack_order_and_cart_access_are_rejected(
     for response in (
         commerce_client.get(f"/api/v1/orders/{order_id}", headers=user_b),
         commerce_client.post(
-            f"/api/v1/orders/{order_id}/cancel", headers=user_b
+            f"/api/v1/orders/{order_id}/cancellation-preview", headers=user_b
         ),
         commerce_client.post(
             "/api/v1/orders",

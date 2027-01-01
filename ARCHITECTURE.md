@@ -43,7 +43,8 @@ The Agent accesses commerce functionality through nine MCP tools:
 - `preview_order`
 - `place_order`
 - `track_order`
-- `cancel_order`
+- `preview_cancellation`
+- `confirm_cancellation`
 
 The Agent manages its MCP server as a request-scoped stdio subprocess. The separate `ordexa-mcp` Render service runs the same MCP implementation using Streamable HTTP at `/mcp`. Both transports call Commerce, which remains responsible for business logic and data changes. Remote MCP requests require a Commerce-compatible per-user bearer token; the token is forwarded to Commerce for user and ownership enforcement.
 

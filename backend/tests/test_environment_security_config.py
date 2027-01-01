@@ -36,7 +36,8 @@ def test_root_env_secret_is_shared_by_commerce_agent_and_mcp(monkeypatch, tmp_pa
     names = {
         "search_restaurants", "get_menu", "add_to_cart", "view_cart",
         "remove_from_cart", "preview_order", "place_order", "track_order",
-        "cancel_order",
+        "preview_cancellation",
+        "confirm_cancellation",
     }
 
     class FakeMCPClient:

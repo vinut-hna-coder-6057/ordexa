@@ -20,6 +20,8 @@ services:
         sync: false
       - key: ORDEXA_CORS_ORIGINS
         sync: false
+      - key: CANCELLATION_CONFIRMATION_TTL_SECONDS
+        value: "300"
 
   - type: web
     name: ordexa-agent

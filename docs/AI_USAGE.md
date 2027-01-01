@@ -35,7 +35,8 @@ The Agent uses nine MCP tools:
 6. `preview_order`
 7. `place_order`
 8. `track_order`
-9. `cancel_order`
+9. `preview_cancellation`
+10. `confirm_cancellation`
 
 The AI selects tools based on the user's request. The Commerce API performs business validation and handles authoritative data operations.
 
@@ -45,6 +46,8 @@ AI-generated responses do not independently authorize purchases.
 
 - Users can review order details before checkout.
 - Order placement requires explicit user confirmation.
+- Cancellation requires `preview_cancellation`, a clear new user approval,
+  and `confirm_cancellation` using the exact preview token.
 - The Commerce API validates commerce operations.
 - Business rules and persistent state changes remain backend-controlled.
 

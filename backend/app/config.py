@@ -20,6 +20,22 @@ LOCAL_CORS_ORIGINS = (
 )
 
 
+def cancellation_confirmation_ttl_seconds(value: str | None = None) -> int:
+    """Return the validated server-side cancellation confirmation TTL."""
+    raw = os.getenv("CANCELLATION_CONFIRMATION_TTL_SECONDS") if value is None else value
+    try:
+        ttl = int(str(raw or "300").strip())
+    except (TypeError, ValueError) as error:
+        raise RuntimeError(
+            "CANCELLATION_CONFIRMATION_TTL_SECONDS must be a positive integer."
+        ) from error
+    if not 1 <= ttl <= 3600:
+        raise RuntimeError(
+            "CANCELLATION_CONFIRMATION_TTL_SECONDS must be between 1 and 3600 seconds."
+        )
+    return ttl
+
+
 def load_environment(env_file: str | Path | None = None) -> bool:
     """Load the repository root .env without overriding process variables.
 

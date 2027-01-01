@@ -22,7 +22,7 @@ def test_fresh_sqlite_migration_schema_and_idempotent_head(tmp_path, monkeypatch
     expected = {
         "users", "user_profiles", "carts", "cart_items", "orders",
         "order_items", "pending_order_confirmations", "alembic_version",
-        "evaluation_token_rate_limits",
+        "evaluation_token_rate_limits", "pending_cancellation_confirmations",
     }
     assert expected.issubset(set(schema.get_table_names()))
     assert schema.get_foreign_keys("carts")[0]["referred_table"] == "users"
@@ -49,10 +49,18 @@ def test_fresh_sqlite_migration_schema_and_idempotent_head(tmp_path, monkeypatch
         "budget_acknowledged_at", "budget_acknowledged_total",
         "large_order_acknowledged_at", "large_order_acknowledged_total",
     } <= approval_columns
+    cancellation_columns = {
+        column["name"]
+        for column in schema.get_columns("pending_cancellation_confirmations")
+    }
+    assert {
+        "confirmation_id", "user_id", "order_id", "order_status",
+        "order_snapshot", "created_at", "expires_at", "consumed_at",
+    } <= cancellation_columns
     with engine.connect() as connection:
         assert connection.execute(
             sa.text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == "0005_evaluation_token_rate_limit"
+        ).scalar_one() == "0006_pending_cancellation_confirmations"
     assert any(
         index["name"] == "ix_evaluation_token_rate_limit_window"
         for index in schema.get_indexes("evaluation_token_rate_limits")

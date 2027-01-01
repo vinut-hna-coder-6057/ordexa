@@ -20,7 +20,7 @@ from app.auth import bearer_scheme, get_current_user
         ("preview_order", {"confirmation_id": "preview-test"}, "Preview pricing unavailable"),
         ("place_order", {"order_id": "order-test"}, "Placement result unavailable"),
         ("track_order", {"order_id": "order-test"}, "Order status unavailable"),
-        ("cancel_order", {"order_id": "order-test"}, "Cancellation result unavailable"),
+        ("confirm_cancellation", {"order_id": "order-test"}, "Cancellation result unavailable"),
     ],
 )
 def test_incomplete_commerce_results_do_not_invent_price_or_success(name, payload, expected):
@@ -42,7 +42,7 @@ def test_tool_summaries_preserve_commerce_price_and_order_status():
     assert _safe_tool_summary("track_order", {"status": "out_for_delivery"}) == (
         "Order status: out_for_delivery"
     )
-    assert _safe_tool_summary("cancel_order", {"status": "cancelled"}) == "Order cancelled"
+    assert _safe_tool_summary("confirm_cancellation", {"status": "cancelled"}) == "Order cancelled"
 
 
 def test_preview_tool_summary_uses_commerce_eta_components_and_total():
@@ -281,7 +281,7 @@ def test_explicit_nonveg_profile_update_allows_only_after_saved_profile_changes(
     assert add.json()["items"][0]["dish_id"] == "D0002"
 
 
-@pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
+@pytest.mark.parametrize("tool_name", ["place_order", "confirm_cancellation", "track_order"])
 def test_agent_api_does_not_return_successful_claim_after_commerce_tool_error(
     monkeypatch, tmp_path, tool_name
 ):
@@ -429,7 +429,7 @@ def test_agent_api_blocks_success_text_when_mcp_returns_json_business_error(
     assert "added that dish" not in response.text.casefold()
 
 
-@pytest.mark.parametrize("tool_name", ["place_order", "cancel_order", "track_order"])
+@pytest.mark.parametrize("tool_name", ["place_order", "confirm_cancellation", "track_order"])
 @pytest.mark.parametrize(
     "tool_output",
     [
@@ -443,7 +443,7 @@ def test_streaming_agent_suppresses_success_text_after_commerce_failure(
 ):
     claims = {
         "place_order": "The order was placed.",
-        "cancel_order": "The order was cancelled.",
+        "confirm_cancellation": "The order was cancelled.",
         "track_order": "The order was delivered.",
     }
     monkeypatch.setattr(

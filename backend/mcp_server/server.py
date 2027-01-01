@@ -18,6 +18,7 @@ from mcp_server.config import remote_http_settings
 from mcp_server.health import CommerceReadinessMiddleware
 from mcp_server.responses import (
     cancellation_response as validate_cancellation_response,
+    cancellation_preview_response as validate_cancellation_preview_response,
     cart_response as validate_cart_response,
     menu_response as validate_menu_response,
     order_response as validate_order_response,
@@ -508,22 +509,35 @@ async def track_order(order_id: str) -> dict:
     return validate_order_response(response.json(), "tracked order")
 
 @mcp.tool()
-async def cancel_order(order_id: str) -> dict:
-    """
-    Request cancellation of an existing order.
-    Only cancel after the customer explicitly confirms.
-    """
-
+async def preview_cancellation(order_id: str) -> dict:
+    """Create a server-side preview and confirmation token for cancelling an order."""
     if not order_id.strip():
         raise ValueError("Order ID cannot be empty")
-
     async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
         response = await client.post(
-            f"{API_BASE_URL}/api/v1/orders/{order_id}/cancel"
+            f"{API_BASE_URL}/api/v1/orders/{order_id}/cancellation-preview"
         )
+    error_result = _commerce_error_result(response)
+    if error_result is not None:
+        return error_result
+    return validate_cancellation_preview_response(response.json())
 
-    response.raise_for_status()
 
+@mcp.tool()
+async def confirm_cancellation(order_id: str, confirmation_id: str) -> dict:
+    """Confirm cancellation using the exact token returned by preview_cancellation."""
+    if not order_id.strip():
+        raise ValueError("Order ID cannot be empty")
+    if not confirmation_id.strip():
+        raise ValueError("Confirmation ID cannot be empty")
+    async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
+        response = await client.post(
+            f"{API_BASE_URL}/api/v1/orders/{order_id}/cancellation-confirmation",
+            json={"confirmation_id": confirmation_id},
+        )
+    error_result = _commerce_error_result(response)
+    if error_result is not None:
+        return error_result
     return validate_cancellation_response(response.json())
 
 class BearerTokenMiddleware:

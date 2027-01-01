@@ -266,7 +266,8 @@ def _safe_tool_summary(name: str, value, *, arguments: bool = False) -> str:
             "preview_order": (),
             "place_order": (),
             "track_order": (),
-            "cancel_order": (),
+            "preview_cancellation": ("order_id",),
+            "confirm_cancellation": ("order_id",),
             "view_cart": (),
         }.get(name, ())
         details = [f"{key}: {value[key]}" for key in safe if key in value and value[key] not in (None, "")]
@@ -333,7 +334,10 @@ def _safe_tool_summary(name: str, value, *, arguments: bool = False) -> str:
         if name == "track_order":
             status = data.get("status")
             return f"Order status: {status}" if status else "Order status unavailable"
-        if name == "cancel_order":
+        if name == "preview_cancellation":
+            status = data.get("status")
+            return f"Cancellation preview · order {data.get('order_id')} · status {status}" if status else "Cancellation preview unavailable"
+        if name == "confirm_cancellation":
             status = data.get("status")
             if not status:
                 return "Cancellation result unavailable"

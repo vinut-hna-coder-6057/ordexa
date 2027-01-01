@@ -45,7 +45,8 @@ async def main():
         "preview_order",
         "place_order",
         "track_order",
-        "cancel_order",
+        "preview_cancellation",
+        "confirm_cancellation",
     }
 
     discovered_tools = {tool.name for tool in tools}

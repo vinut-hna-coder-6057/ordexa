@@ -54,6 +54,19 @@ def _approve_and_place(client, headers, preview):
     )
 
 
+def _preview_and_confirm_cancellation(client, headers, order_id):
+    preview = client.post(
+        f"/api/v1/orders/{order_id}/cancellation-preview", headers=headers
+    )
+    if preview.status_code != 200:
+        return preview
+    return client.post(
+        f"/api/v1/orders/{order_id}/cancellation-confirmation",
+        headers=headers,
+        json={"confirmation_id": preview.json()["confirmation_id"]},
+    )
+
+
 def test_registration_duplicate_login_and_profile_update(commerce_client, register_user):
     registered = register_user(
         allergens=["Peanuts", "shellfish"],
@@ -373,7 +386,7 @@ def test_orders_confirmations_and_access_are_user_scoped(
     ).status_code == 404
     assert commerce_client.post(
         f"/api/v1/orders/{order_id}/cancel", headers=headers_b
-    ).status_code == 404
+    ).status_code == 410
     assert commerce_client.get("/api/v1/cart", headers=headers_a).json()["items"] == []
     assert commerce_client.get("/api/v1/cart", headers=headers_b).json()["items"] == []
     assert commerce_client.post(
@@ -473,7 +486,7 @@ def test_order_lifecycle_progression_and_terminal_rejection(
         f"/api/v1/orders/{order_id}/advance", headers=headers
     ).status_code == 400
     assert commerce_client.post(
-        f"/api/v1/orders/{order_id}/cancel", headers=headers
+        f"/api/v1/orders/{order_id}/cancellation-preview", headers=headers
     ).status_code == 400
 
     database_path = test_database["engine"].url.database
@@ -524,8 +537,8 @@ def test_order_simulator_rejects_closed_restaurant_and_cancel_rules(
     assert commerce_client.get(
         f"/api/v1/orders/{order['order_id']}", headers=headers
     ).json()["status"] == "placed"
-    cancelled = commerce_client.post(
-        f"/api/v1/orders/{order['order_id']}/cancel", headers=headers
+    cancelled = _preview_and_confirm_cancellation(
+        commerce_client, headers, order['order_id']
     )
     assert cancelled.status_code == 200
     assert commerce_client.post(
@@ -548,9 +561,10 @@ def test_accepted_order_can_be_cancelled_but_preparing_cannot(
         f"/api/v1/orders/{order['order_id']}/advance", headers=headers
     )
     assert accepted.json()["status"] == "accepted"
-    assert commerce_client.post(
-        f"/api/v1/orders/{order['order_id']}/cancel", headers=headers
-    ).json()["status"] == "cancelled"
+    cancelled = _preview_and_confirm_cancellation(
+        commerce_client, headers, order['order_id']
+    )
+    assert cancelled.json()["status"] == "cancelled"
 
 
 def test_user_cannot_advance_another_users_order(commerce_client, register_user):

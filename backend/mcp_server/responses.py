@@ -101,6 +101,21 @@ def order_response(value, operation: str = "order") -> dict:
     return result
 
 
+def cancellation_preview_response(value) -> dict:
+    result = _object(value, "cancellation preview")
+    if (
+        not isinstance(result.get("order_id"), str)
+        or not result["order_id"]
+        or not isinstance(result.get("confirmation_id"), str)
+        or not result["confirmation_id"]
+        or not isinstance(result.get("expires_at"), str)
+        or not result["expires_at"]
+        or not isinstance(result.get("items"), list)
+    ):
+        raise ValueError("Commerce returned an incomplete cancellation preview.")
+    return result
+
+
 def cancellation_response(value) -> dict:
     result = _object(value, "cancellation")
     if (

@@ -30,7 +30,8 @@ REQUIRED_TOOLS = {
     "preview_order",
     "place_order",
     "track_order",
-    "cancel_order",
+    "preview_cancellation",
+    "confirm_cancellation",
 }
 
 
@@ -152,7 +153,8 @@ def test_remote_streamable_http_contract_and_bearer_auth(monkeypatch):
                     "preview_order": {},
                     "place_order": {"confirmation_id": "string"},
                     "track_order": {"order_id": "string"},
-                    "cancel_order": {"order_id": "string"},
+                    "preview_cancellation": {"order_id": "string"},
+                    "confirm_cancellation": {"order_id": "string", "confirmation_id": "string"},
                 }
                 assert set(by_name) == REQUIRED_TOOLS
                 assert set(required) == REQUIRED_TOOLS

@@ -154,6 +154,27 @@ class PendingOrderConfirmation(Base):
     large_order_acknowledged_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
 
 
+class PendingCancellationConfirmation(Base):
+    __tablename__ = "pending_cancellation_confirmations"
+    __table_args__ = (
+        Index("ix_pending_cancellation_confirmations_order_id", "order_id"),
+        Index("ix_pending_cancellation_confirmations_expires_at", "expires_at"),
+    )
+
+    confirmation_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.order_id", ondelete="CASCADE"), nullable=False
+    )
+    order_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    order_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class EvaluationTokenRateLimit(Base):
     """Shared fixed-window counters for evaluation-token issuance."""
 

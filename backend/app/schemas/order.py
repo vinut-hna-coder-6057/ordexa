@@ -80,3 +80,25 @@ class OrderCancelResponse(BaseModel):
     order_id: str
     status: str
     message: str
+
+
+class CancellationItemResponse(BaseModel):
+    dish_name: str
+    quantity: int
+
+
+class CancellationPreviewResponse(BaseModel):
+    order_id: str
+    restaurant_name: str
+    items: list[CancellationItemResponse]
+    item_count: int
+    status: str
+    confirmation_id: str
+    expires_at: str
+    expires_in_seconds: int
+    cancellation_available: bool
+    message: str
+
+
+class CancellationConfirmationRequest(BaseModel):
+    confirmation_id: str = Field(min_length=1)

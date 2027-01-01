@@ -93,8 +93,14 @@ export const placeOrder = async (confirmationId) => (
 ).data
 export const getOrders = async () => (await commerceApi.get('/api/v1/orders')).data
 export const getOrder = async (orderId) => (await commerceApi.get(`/api/v1/orders/${encodeURIComponent(orderId)}`)).data
-export const cancelOrder = async (orderId) => (
-  await commerceApi.post(`/api/v1/orders/${encodeURIComponent(orderId)}/cancel`)
+export const previewCancellation = async (orderId) => (
+  await commerceApi.post(`/api/v1/orders/${encodeURIComponent(orderId)}/cancellation-preview`)
+).data
+export const confirmCancellation = async (orderId, confirmationId) => (
+  await commerceApi.post(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/cancellation-confirmation`,
+    { confirmation_id: confirmationId },
+  )
 ).data
 
 export { TOKEN_KEY }

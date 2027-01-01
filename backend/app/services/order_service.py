@@ -3,7 +3,16 @@ from decimal import Decimal
 from secrets import token_urlsafe
 
 from app.data.loader import load_dishes, load_restaurants
-from app.models import Cart, CartItem, Order, OrderItem, PendingOrderConfirmation, UserProfile
+from app.models import (
+    Cart,
+    CartItem,
+    Order,
+    OrderItem,
+    PendingCancellationConfirmation,
+    PendingOrderConfirmation,
+    UserProfile,
+)
+from app.config import cancellation_confirmation_ttl_seconds
 from app.services import cart_service
 from app.services.approval_service import approval_fingerprint, profile_snapshot
 from app.services.eta_service import estimate_delivery_eta, estimate_to_dict, resolve_destination
@@ -328,11 +337,109 @@ def get_order(db, user_id, order_id):
 
 
 def cancel_order(db, user_id, order_id):
+    raise ValueError(
+        "Direct cancellation is disabled. Preview and confirm the cancellation."
+    )
+
+
+def preview_cancellation(db, user_id, order_id):
     order = db.query(Order).filter(Order.order_id == order_id, Order.user_id == user_id).first()
     if order is None:
         raise LookupError("Order not found")
     if order.status not in CANCELLABLE_ORDER_STATUSES:
         raise ValueError("This order can no longer be cancelled")
+
+    ttl = cancellation_confirmation_ttl_seconds()
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=ttl)
+    confirmation_id = token_urlsafe(32)
+    snapshot = {
+        "status": order.status,
+        "restaurant_name": order.restaurant_name,
+        "items": [
+            {
+                "dish_name": item.dish_name,
+                "quantity": item.quantity,
+            }
+            for item in order.items
+        ],
+        "item_count": order.item_count,
+    }
+    pending = PendingCancellationConfirmation(
+        confirmation_id=confirmation_id,
+        user_id=user_id,
+        order_id=order_id,
+        order_status=order.status,
+        order_snapshot=snapshot,
+        created_at=now,
+        expires_at=expires_at,
+    )
+    db.add(pending)
+    db.commit()
+    return {
+        "order_id": order.order_id,
+        "restaurant_name": order.restaurant_name,
+        "items": snapshot["items"],
+        "item_count": order.item_count,
+        "status": order.status,
+        "confirmation_id": confirmation_id,
+        "expires_at": expires_at.isoformat(),
+        "expires_in_seconds": ttl,
+        "cancellation_available": True,
+        "message": "Review the cancellation preview before confirming.",
+    }
+
+
+def confirm_cancellation(db, user_id, order_id, confirmation_id):
+    pending = (
+        db.query(PendingCancellationConfirmation)
+        .with_for_update()
+        .filter(
+            PendingCancellationConfirmation.confirmation_id == confirmation_id,
+            PendingCancellationConfirmation.user_id == user_id,
+            PendingCancellationConfirmation.order_id == order_id,
+        )
+        .first()
+    )
+    if pending is None:
+        raise LookupError("Invalid cancellation confirmation")
+    if pending.consumed_at is not None:
+        raise ValueError("This cancellation confirmation has already been used")
+
+    expires_at = pending.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) >= expires_at:
+        raise ValueError("Cancellation confirmation has expired")
+
+    order = (
+        db.query(Order)
+        .with_for_update()
+        .filter(Order.order_id == order_id, Order.user_id == user_id)
+        .first()
+    )
+    if order is None:
+        raise LookupError("Order not found")
+    if order.status != pending.order_status:
+        raise ValueError("The order status changed after the cancellation preview")
+    if order.status not in CANCELLABLE_ORDER_STATUSES:
+        raise ValueError("This order can no longer be cancelled")
+
+    from sqlalchemy import update
+
+    consumed_at = datetime.now(timezone.utc)
+    consumed = db.execute(
+        update(PendingCancellationConfirmation)
+        .where(
+            PendingCancellationConfirmation.confirmation_id == confirmation_id,
+            PendingCancellationConfirmation.consumed_at.is_(None),
+        )
+        .values(consumed_at=consumed_at)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise ValueError("This cancellation confirmation has already been used")
+
     order.status = "cancelled"
     db.commit()
     return {

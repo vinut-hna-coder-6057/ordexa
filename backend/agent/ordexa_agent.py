@@ -66,7 +66,8 @@ async def main():
     "preview_order",
     "place_order",
     "track_order",
-    "cancel_order"
+    "preview_cancellation",
+    "confirm_cancellation"
 }
 
     tools = [
@@ -107,10 +108,11 @@ async def main():
 
     "Use track_order with the actual order ID to check order status. "
     "Never claim an order was placed unless the tool confirms success."
-    "Use cancel_order when a customer requests cancellation. "
-"Always obtain explicit customer confirmation before cancelling. "
-"Use the actual order ID. Never claim cancellation succeeded "
-"unless the tool confirms it."
+    "For cancellation, first use preview_cancellation with the actual order ID. "
+    "Present the preview and ask explicitly whether the customer wants to cancel. "
+    "Only after a clear approval in a new response use confirm_cancellation "
+    "with the exact confirmation_id returned by the preview. Never invent or "
+    "reuse a confirmation ID, and never claim cancellation until Commerce confirms it."
 )
     )
 

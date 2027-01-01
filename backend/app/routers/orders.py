@@ -11,6 +11,8 @@ from app.schemas.order import (
     OrderCancelResponse,
     OrderApprovalRequest,
     OrderAcknowledgementRequest,
+    CancellationConfirmationRequest,
+    CancellationPreviewResponse,
 )
 
 from app.services import order_service
@@ -104,6 +106,39 @@ def place_order(request: OrderPlaceRequest, user: CurrentUser, db: DatabaseSessi
         raise HTTPException(status_code=400, detail=str(error))
 
 
+@router.post(
+    "/{order_id}/cancellation-preview",
+    response_model=CancellationPreviewResponse,
+)
+def preview_cancellation(order_id: str, user: CurrentUser, db: DatabaseSession):
+    try:
+        return order_service.preview_cancellation(db, user.id, order_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.post(
+    "/{order_id}/cancellation-confirmation",
+    response_model=OrderCancelResponse,
+)
+def confirm_cancellation(
+    order_id: str,
+    request: CancellationConfirmationRequest,
+    user: CurrentUser,
+    db: DatabaseSession,
+):
+    try:
+        return order_service.confirm_cancellation(
+            db, user.id, order_id, request.confirmation_id
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
 @router.get(
     "/{order_id}",
     response_model=OrderResponse
@@ -120,12 +155,10 @@ def get_order(order_id: str, user: CurrentUser, db: DatabaseSession):
     response_model=OrderCancelResponse
 )
 def cancel_order(order_id: str, user: CurrentUser, db: DatabaseSession):
-    try:
-        return order_service.cancel_order(db, user.id, order_id)
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error))
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Direct cancellation is disabled. Use cancellation preview and confirmation.",
+    )
 
 
 @router.post("/{order_id}/advance", response_model=OrderResponse)

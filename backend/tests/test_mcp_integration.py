@@ -62,7 +62,8 @@ class GuidedToolModel(BaseChatModel):
             "preview_order",
             "place_order",
             "track_order",
-            "cancel_order",
+            "preview_cancellation",
+            "confirm_cancellation",
         ]
         completed = {message.name for message in messages if isinstance(message, ToolMessage)}
         next_tool = next((name for name in order if name not in completed), None)
@@ -82,9 +83,16 @@ class GuidedToolModel(BaseChatModel):
             if next_tool == "place_order":
                 preview = next(message for message in messages if isinstance(message, ToolMessage) and message.name == "preview_order")
                 args = {"confirmation_id": _payload(preview.content)["confirmation_id"]}
-            elif next_tool in {"track_order", "cancel_order"}:
+            elif next_tool in {"track_order", "preview_cancellation"}:
                 placed = next(message for message in messages if isinstance(message, ToolMessage) and message.name == "place_order")
                 args = {"order_id": _payload(placed.content)["order_id"]}
+            elif next_tool == "confirm_cancellation":
+                preview = next(message for message in messages if isinstance(message, ToolMessage) and message.name == "preview_cancellation")
+                placed = next(message for message in messages if isinstance(message, ToolMessage) and message.name == "place_order")
+                args = {
+                    "order_id": _payload(placed.content)["order_id"],
+                    "confirmation_id": _payload(preview.content)["confirmation_id"],
+                }
 
             response = AIMessage(
                 content="",
@@ -167,7 +175,8 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
                 "preview_order",
                 "place_order",
                 "track_order",
-                "cancel_order",
+                "preview_cancellation",
+                "confirm_cancellation",
             }
             assert set(tools) == expected
 
@@ -259,7 +268,13 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             ))
             tracked = _payload(await tools["track_order"].ainvoke({"order_id": placed["order_id"]}))
             assert tracked["status"] == "placed"
-            cancelled = _payload(await tools["cancel_order"].ainvoke({"order_id": placed["order_id"]}))
+            cancellation_preview = _payload(await tools["preview_cancellation"].ainvoke(
+                {"order_id": placed["order_id"]}
+            ))
+            cancelled = _payload(await tools["confirm_cancellation"].ainvoke({
+                "order_id": placed["order_id"],
+                "confirmation_id": cancellation_preview["confirmation_id"],
+            }))
             assert cancelled["status"] == "cancelled"
 
         finally:

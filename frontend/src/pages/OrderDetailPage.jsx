@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
 import { ArrowLeft, Check, Menu, RefreshCw } from 'lucide-react'
-import { cancelOrder, getCommerceError, getOrder } from '../api/commerceApi'
+import { confirmCancellation, getCommerceError, getOrder, previewCancellation } from '../api/commerceApi'
 
 const steps = ['placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered']
 const labels = { placed: 'Placed', accepted: 'Accepted', preparing: 'Preparing', out_for_delivery: 'Out for delivery', delivered: 'Delivered', cancelled: 'Cancelled' }
@@ -13,13 +13,29 @@ export default function OrderDetailPage({ onOpenMenu, menuOpen = false }) {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [cancellationPreview, setCancellationPreview] = useState(null)
   const [notice, setNotice] = useState(location.state?.placed ? 'Your order was placed successfully.' : '')
   const refresh = useCallback(async () => { setLoading(true); try { setOrder(await getOrder(orderId)); setError('') } catch (e) { setError(getCommerceError(e)) } finally { setLoading(false) } }, [orderId])
   useEffect(() => { refresh() }, [refresh])
-  async function cancel() {
-    if (!window.confirm('Cancel this order? This cannot be undone.')) return
+  async function previewCancel() {
     setBusy(true); setError(''); setNotice('')
-    try { const result = await cancelOrder(orderId); setOrder((value) => ({ ...value, status: result.status })); setNotice(result.message || 'Order cancelled.') }
+    try {
+      const preview = await previewCancellation(orderId)
+      setCancellationPreview(preview)
+    } catch (e) {
+      setError(getCommerceError(e))
+      setCancellationPreview(null)
+    } finally { setBusy(false) }
+  }
+  async function confirmCancel() {
+    if (!cancellationPreview) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await confirmCancellation(orderId, cancellationPreview.confirmation_id)
+      setCancellationPreview(null)
+      setOrder((value) => ({ ...value, status: result.status }))
+      setNotice(result.message || 'Order cancelled.')
+    }
     catch (e) { setError(getCommerceError(e)); refresh() }
     finally { setBusy(false) }
   }
@@ -31,7 +47,8 @@ export default function OrderDetailPage({ onOpenMenu, menuOpen = false }) {
         {order.status === 'cancelled' ? <div className="cancelled-notice">This order was cancelled.</div> : <ol className="status-timeline">{steps.map((step, index) => <li key={step} className={index <= activeStep ? 'timeline-done' : ''}><span className="timeline-marker">{index < activeStep ? <Check size={13}/> : index + 1}</span><span>{labels[step]}</span></li>)}</ol>}
         <div className="preview-items">{order.items.map((item) => <div className="preview-line" key={`${item.dish_id}-${item.quantity}`}><span>{item.quantity} × {item.dish_name}</span><strong>₹{Number(item.subtotal).toFixed(2)}</strong></div>)}</div><div className="preview-line preview-total"><span>Total</span><strong>₹{Number(order.total).toFixed(2)}</strong></div>
         {order.eta_available ? <p className="eta-box">Estimated delivery: {order.eta_minutes} min (prep {order.prep_minutes} + travel {order.travel_minutes}).</p> : <p className="notice-box">ETA unavailable: {order.eta_unavailable_reason || 'No estimate was returned.'}</p>}
-        <div className="order-detail-actions"><button className="secondary-action" onClick={refresh} disabled={loading}>Refresh status</button>{cancellable && <button className="danger-action" onClick={cancel} disabled={busy}>{busy ? 'Cancelling…' : 'Cancel order'}</button>}</div>
+        {cancellationPreview && <div className="notice-box"><strong>Are you sure you want to cancel order {cancellationPreview.order_id}?</strong><p>{cancellationPreview.restaurant_name} · {cancellationPreview.status}</p>{cancellationPreview.items.map((item) => <p key={item.dish_name}>{item.quantity} × {item.dish_name}</p>)}</div>}
+        <div className="order-detail-actions"><button className="secondary-action" onClick={refresh} disabled={loading}>Refresh status</button>{cancellable && !cancellationPreview && <button className="danger-action" onClick={previewCancel} disabled={busy}>{busy ? 'Preparing preview…' : 'Cancel order'}</button>}{cancellationPreview && <><button className="secondary-action" onClick={() => setCancellationPreview(null)} disabled={busy}>Keep order</button><button className="danger-action" onClick={confirmCancel} disabled={busy}>{busy ? 'Cancelling…' : 'Yes, cancel order'}</button></>}</div>
       </div></>}
   </section></main>
 }

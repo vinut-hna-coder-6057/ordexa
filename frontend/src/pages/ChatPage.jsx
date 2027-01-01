@@ -13,7 +13,7 @@ const suggestions = [
   'Find dinner options without peanuts.',
   'I want something spicy for two people.',
 ]
-const toolLabels = { search_restaurants: 'Searching restaurants', get_menu: 'Retrieving menu', add_to_cart: 'Adding to cart', view_cart: 'Viewing cart', remove_from_cart: 'Updating cart', preview_order: 'Preparing order preview', place_order: 'Placing order', track_order: 'Checking order status', cancel_order: 'Cancelling order' }
+const toolLabels = { search_restaurants: 'Searching restaurants', get_menu: 'Retrieving menu', add_to_cart: 'Adding to cart', view_cart: 'Viewing cart', remove_from_cart: 'Updating cart', preview_order: 'Preparing order preview', place_order: 'Placing order', track_order: 'Checking order status', preview_cancellation: 'Preparing cancellation preview', confirm_cancellation: 'Confirming cancellation' }
 const traceLabel = (name) => toolLabels[name] || 'Working with commerce'
 
 export default function ChatPage({ conversation, createConversation, appendMessage, onOpenMenu, menuOpen = false, initialPrompt = '' }) {

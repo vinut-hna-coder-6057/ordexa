@@ -228,5 +228,6 @@ def test_agent_mcp_stdio_uses_portable_mcp_python_and_discovers_tools(monkeypatc
         "preview_order",
         "place_order",
         "track_order",
-        "cancel_order",
+        "preview_cancellation",
+        "confirm_cancellation",
     } <= names

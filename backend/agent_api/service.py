@@ -151,7 +151,12 @@ Rules:
     Do not call place_order from chat; direct the customer to review and approve
     the exact preview in checkout. If place_order reports missing approval, say
     the order was not placed and direct the customer to checkout.
-9. Before cancelling an order, obtain explicit confirmation.
+9. For cancellation, first call preview_cancellation(order_id). Present the
+   returned order ID, restaurant, items, quantities, status and ask exactly:
+   "Are you sure you want to cancel order <order ID>?" Only a clear user
+   approval in a new response may call confirm_cancellation(order_id,
+   confirmation_id) with the exact token from preview_cancellation. Never
+   call confirmation with an invented, expired or previous preview token.
 10. Never claim an operation succeeded unless its tool
    confirms success.
 10a. If a tool returns status=error, explain its error and do not claim the
@@ -299,7 +304,8 @@ async def build_agent(checkpointer, access_token=None, profile=None):
         "preview_order",
         "place_order",
         "track_order",
-        "cancel_order",
+        "preview_cancellation",
+        "confirm_cancellation",
     }
 
     tools = [

@@ -84,7 +84,8 @@ Dish filters include city, vegetarian type, maximum price, Jain-friendly status,
 | POST | `/orders/acknowledgement` | Record required order acknowledgement |
 | POST | `/orders` | Place an approved order |
 | GET | `/orders/{order_id}` | Retrieve order details and status |
-| POST | `/orders/{order_id}/cancel` | Request order cancellation |
+| POST | `/orders/{order_id}/cancellation-preview` | Create a server-side cancellation preview and confirmation token |
+| POST | `/orders/{order_id}/cancellation-confirmation` | Consume the token and cancel only if ownership and status are still valid |
 | POST | `/orders/{order_id}/advance` | Advance the order status through the simulator |
 
 ### Evaluation
@@ -109,7 +110,7 @@ Chat requests use an authenticated user context and include a message and sessio
 
 ## 4. MCP Tools
 
-The Agent uses nine MCP tools to interact with Commerce functionality.
+The Agent uses typed MCP tools to interact with Commerce functionality.
 
 | MCP Tool | Commerce API operation |
 |---|---|
@@ -121,7 +122,8 @@ The Agent uses nine MCP tools to interact with Commerce functionality.
 | `preview_order` | `POST /api/v1/orders/preview` |
 | `place_order` | `POST /api/v1/orders` |
 | `track_order` | `GET /api/v1/orders/{order_id}` |
-| `cancel_order` | `POST /api/v1/orders/{order_id}/cancel` |
+| `preview_cancellation` | `POST /api/v1/orders/{order_id}/cancellation-preview` |
+| `confirm_cancellation` | `POST /api/v1/orders/{order_id}/cancellation-confirmation` |
 
 The Agent uses the MCP server as a request-scoped stdio subprocess; this transport is unchanged. A separate Render service named `ordexa-mcp` runs the same implementation over Streamable HTTP for remote MCP clients. The MCP endpoint is `/mcp` (also accepts `/mcp/`) and requires `Authorization: Bearer <Commerce-issued user access token>`. The server validates the JWT and forwards that request's token to Commerce, which resolves the user and enforces cart/order ownership.
 
@@ -134,6 +136,9 @@ The remote service readiness path is `/health/ready`; it returns ready only when
 - User-specific operations are scoped to the authenticated account.
 - Checkout follows preview, approval and acknowledgement workflows.
 - Order placement requires explicit confirmation and server-side validation.
+- Cancellation uses a preview followed by explicit confirmation. The persistent
+  confirmation is user-owned, expires after `CANCELLATION_CONFIRMATION_TTL_SECONDS`
+  (300 seconds by default), is single-use, and is invalidated by status changes.
 
 ## 6. API Communication Flow
 

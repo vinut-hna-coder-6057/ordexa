@@ -30,7 +30,7 @@ The frontend communicates with the Commerce and Agent APIs over HTTPS.
 - **Order preview:** Validate cart contents and preview an order before checkout.
 - **Explicit checkout approval:** Require a valid confirmation before placing an order.
 - **Order tracking:** Retrieve the status of placed orders.
-- **Order cancellation:** Request cancellation when permitted by business rules.
+- **Order cancellation:** Preview and explicitly confirm cancellation using a server-side, expiring, single-use token.
 - **AI agent orchestration:** Interpret user requests and select appropriate MCP tools.
 - **User isolation:** Scope user-specific profiles, carts and orders to authenticated identities.
 - **Dietary and allergen constraints:** Apply commerce-side validation rather than relying only on model instructions.
@@ -91,7 +91,8 @@ Ordexa implements nine commerce operations as typed MCP tools.
 | `preview_order` | Validate and preview an order |
 | `place_order` | Place an order using valid confirmation |
 | `track_order` | Retrieve order status |
-| `cancel_order` | Request cancellation where permitted |
+| `preview_cancellation` | Preview an eligible cancellation and create a confirmation token |
+| `confirm_cancellation` | Cancel using the exact preview token after explicit approval |
 
 The Agent and authenticated remote MCP clients can invoke these tools. Commerce validates operations and enforces the relevant business constraints.
 
