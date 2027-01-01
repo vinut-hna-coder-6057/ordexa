@@ -36,6 +36,38 @@ def cancellation_confirmation_ttl_seconds(value: str | None = None) -> int:
     return ttl
 
 
+def order_simulator_enabled(
+    value: str | None = None, environment: str | None = None
+) -> bool:
+    """Enable only by explicit opt-in outside production; prod always disables it."""
+    setting = os.getenv("ORDER_SIMULATOR_ENABLED") if value is None else value
+    environment_setting = (
+        os.getenv(ENVIRONMENT_ENV_NAME) if environment is None else environment
+    )
+    if production_mode(environment_setting):
+        return False
+    return str(setting or "").strip().casefold() == "true"
+
+
+def order_simulator_user_ids(value: str | None = None) -> set[str]:
+    """Return server-configured user IDs permitted to use the demo simulator."""
+    setting = os.getenv("ORDER_SIMULATOR_USER_IDS") if value is None else value
+    return {
+        candidate.strip()
+        for candidate in str(setting or "").split(",")
+        if candidate.strip()
+    }
+
+
+def order_simulator_authorized(user_id: str) -> bool:
+    """Check feature availability and membership in the server-side allowlist."""
+    return (
+        order_simulator_enabled()
+        and bool(user_id)
+        and user_id in order_simulator_user_ids()
+    )
+
+
 def load_environment(env_file: str | Path | None = None) -> bool:
     """Load the repository root .env without overriding process variables.
 

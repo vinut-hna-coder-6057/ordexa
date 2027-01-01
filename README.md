@@ -24,12 +24,14 @@ The frontend communicates with the Commerce and Agent APIs over HTTPS.
 
 ## Key Features
 
-- **Conversational restaurant discovery:** Search restaurants using natural-language requests and supported filters.
+- **Conversational restaurant discovery:** Search restaurants with database-side filters and stable, paginated results.
 - **Menu exploration:** Retrieve restaurant menus and dish information.
 - **Cart management:** Add, inspect, update and remove cart items.
 - **Order preview:** Validate cart contents and preview an order before checkout.
 - **Explicit checkout approval:** Require a valid confirmation before placing an order.
 - **Order tracking:** Retrieve the status of placed orders.
+- **Demo simulator:** Order status advancement is disabled by default, disabled
+  unconditionally in production mode, and never exposed as an MCP/Agent tool.
 - **Order cancellation:** Preview and explicitly confirm cancellation using a server-side, expiring, single-use token.
 - **AI agent orchestration:** Interpret user requests and select appropriate MCP tools.
 - **User isolation:** Scope user-specific profiles, carts and orders to authenticated identities.
@@ -79,7 +81,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for further architecture details and desi
 
 ## MCP Tools
 
-Ordexa implements nine commerce operations as typed MCP tools.
+Ordexa implements ten commerce operations as typed MCP tools.
 
 | Tool | Purpose |
 |---|---|
@@ -123,6 +125,15 @@ The Agent and authenticated remote MCP clients can invoke these tools. Commerce 
 - Missing or unknown allergen information is not treated as confirmed absence of allergens.
 - Ambiguous requests should be clarified rather than guessed.
 - Model-generated instructions cannot override Commerce-side validation.
+- The order simulator requires an explicit non-production opt-in and a server
+  configured allowlist of user IDs; ordinary customers cannot advance orders.
+
+For a local, non-production demo only, set `ORDER_SIMULATOR_ENABLED=true` and
+`ORDER_SIMULATOR_USER_IDS` to a comma-separated list of registered demo user
+IDs in the Commerce service environment. The feature remains disabled in
+`ORDEXA_ENVIRONMENT=production` regardless of those settings. Keep the Render
+Commerce setting `ORDER_SIMULATOR_ENABLED=false`; do not add customer IDs to a
+production allowlist.
 
 ## Local Development
 
@@ -302,6 +313,20 @@ Commerce uses TiDB Cloud for persistent user and commerce data. Configure the da
 Agent conversation checkpoints use Neon PostgreSQL. Runtime should use the configured pooled connection URL with certificate verification.
 
 Checkpoint schema setup is a controlled operation, not an application-startup migration.
+
+Commerce migrations are not run automatically by Render or during application
+startup. Before deploying a Commerce release that requires a new schema revision,
+take a verified database backup and run `python -m alembic upgrade head` once
+from the `backend` directory in an environment configured with the same TiDB URL
+and CA certificate as Commerce. Use a single migration runner; do not run the
+migration concurrently from multiple application instances. Commerce readiness
+requires the database revision to exactly match the running code's Alembic head:
+the old version becomes unready after the migration, and the new version is
+unready before it. Coordinate the one-off migration and code rollout in a
+controlled maintenance/cutover window; zero-downtime behavior is not established.
+For migration `0007`, validate the procedure against a TiDB-compatible staging
+database first; the repository's SQLite migration tests do not certify TiDB
+behavior.
 
 ### Deployment order
 

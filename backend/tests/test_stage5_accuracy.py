@@ -495,11 +495,12 @@ def test_streaming_agent_suppresses_success_text_after_commerce_failure(
     assert claims[tool_name] not in response.text
 
 
-def test_agent_availability_and_price_evidence_is_not_conflated():
-    from app.services.restaurant_service import search_restaurants
+def test_agent_availability_and_price_evidence_is_not_conflated(commerce_client):
     from app.data.loader import load_dishes
 
-    restaurants = search_restaurants(city="Bengaluru")
+    restaurants = commerce_client.get(
+        "/api/v1/restaurants", params={"city": "Bengaluru"}
+    ).json()["results"]
     assert restaurants
     assert all("is_open" in restaurant for restaurant in restaurants)
     dishes = load_dishes()
@@ -511,12 +512,16 @@ def test_agent_availability_and_price_evidence_is_not_conflated():
 
 
 def test_closed_restaurant_is_not_reported_open_or_orderable(
-    commerce_client, register_user, monkeypatch
+    commerce_client, register_user, monkeypatch, test_database
 ):
+    from app.models import Restaurant
     from app.services import cart_service, restaurant_service
 
     closed = [{**restaurant_service.load_restaurants()[0], "id": "R001", "is_open": False}]
-    monkeypatch.setattr(restaurant_service, "load_restaurants", lambda: closed)
+    session = test_database["session_factory"]()
+    session.get(Restaurant, "R001").is_open = False
+    session.commit()
+    session.close()
     monkeypatch.setattr(cart_service, "load_restaurants", lambda: closed)
     headers = {
         "Authorization": f"Bearer {register_user('closed-shop@example.test').json()['access_token']}"

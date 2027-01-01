@@ -123,6 +123,16 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
             session.close()
 
     from app.main import app as commerce_app
+    from app.routers import restaurants as restaurants_router
+
+    original_search = restaurants_router.search_restaurants
+    search_calls = []
+
+    def record_search(db, **kwargs):
+        search_calls.append(kwargs)
+        return original_search(db, **kwargs)
+
+    monkeypatch.setattr(restaurants_router, "search_restaurants", record_search)
     commerce_app.dependency_overrides[get_db] = override_test_db
 
     async def exercise_tools():
@@ -179,6 +189,30 @@ def test_all_mcp_tools_execute_against_local_commerce_api(test_database, monkeyp
                 "confirm_cancellation",
             }
             assert set(tools) == expected
+
+            search_calls.clear()
+            filtered_page = _payload(await tools["search_restaurants"].ainvoke({
+                "city": "Bengaluru",
+                "cuisine": "Desserts",
+                "min_rating": 3,
+                "open_only": True,
+                "max_price_band": 3,
+                "limit": 2,
+                "offset": 1,
+            }))
+            assert len(search_calls) == 1
+            assert search_calls[0] == {
+                "city": "Bengaluru",
+                "cuisine": "Desserts",
+                "is_open": True,
+                "min_rating": 3.0,
+                "max_price_band": 3,
+                "limit": 2,
+                "offset": 1,
+            }
+            assert filtered_page["limit"] == 2
+            assert filtered_page["offset"] == 1
+            assert filtered_page["count"] == len(filtered_page["restaurants"])
 
             late_page_search = _payload(
                 await tools["search_restaurants"].ainvoke(

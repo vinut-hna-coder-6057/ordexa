@@ -22,6 +22,8 @@ services:
         sync: false
       - key: CANCELLATION_CONFIRMATION_TTL_SECONDS
         value: "300"
+      - key: ORDER_SIMULATOR_ENABLED
+        value: "false"
 
   - type: web
     name: ordexa-agent

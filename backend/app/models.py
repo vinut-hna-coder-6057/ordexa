@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     Integer,
@@ -50,6 +51,22 @@ class UserProfile(Base):
     default_order_budget: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("500.00"), nullable=False)
 
     user: Mapped[User] = relationship(back_populates="profile")
+
+
+class Restaurant(Base):
+    __tablename__ = "restaurants"
+
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), nullable=False)
+    cuisine: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    lat: Mapped[float] = mapped_column(Double, nullable=False)
+    lng: Mapped[float] = mapped_column(Double, nullable=False)
+    rating: Mapped[float] = mapped_column(Double, nullable=False)
+    open_hours: Mapped[str] = mapped_column(String(100), nullable=False)
+    is_open: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    price_band: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Cart(Base):

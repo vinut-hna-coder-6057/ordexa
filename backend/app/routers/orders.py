@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy.orm import selectinload
 from app.models import Order
+from app.config import order_simulator_authorized
 
 from app.schemas.order import (
     OrderPreviewRequest,
@@ -166,6 +167,11 @@ async def advance_order_status(
     order_id: str, request: Request, user: CurrentUser, db: DatabaseSession
 ):
     """Ask the deterministic simulator to advance this owned order once."""
+    if not order_simulator_authorized(user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Order simulator is disabled or this account is not authorized.",
+        )
     if await request.body():
         raise HTTPException(
             status_code=422,
@@ -175,5 +181,7 @@ async def advance_order_status(
         return order_service.advance_order_status(db, user.id, order_id)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error))
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error))
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))

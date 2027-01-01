@@ -1,32 +1,67 @@
 
+from sqlalchemy import func
+
 from app.data.loader import load_restaurants, load_dishes
+from app.models import Restaurant
 
 
 def search_restaurants(
+    db,
     city=None,
     cuisine=None,
     is_open=None,
-    min_rating=None
+    min_rating=None,
+    max_price_band=None,
+    limit=20,
+    offset=0,
 ):
-    restaurants = load_restaurants()
-    matching_restaurants = []
+    query = db.query(Restaurant)
 
-    for restaurant in restaurants:
-        if city and restaurant["city"].lower() != city.lower():
-            continue
+    if city:
+        query = query.filter(func.lower(Restaurant.city) == city.strip().lower())
 
-        if cuisine and restaurant["cuisine"].lower() != cuisine.lower():
-            continue
+    if cuisine:
+        query = query.filter(func.lower(Restaurant.cuisine) == cuisine.strip().lower())
 
-        if is_open is not None and restaurant["is_open"] != is_open:
-            continue
+    if is_open is not None:
+        query = query.filter(Restaurant.is_open == is_open)
 
-        if min_rating is not None and restaurant["rating"] < min_rating:
-            continue
+    if min_rating is not None:
+        query = query.filter(Restaurant.rating >= min_rating)
 
-        matching_restaurants.append(restaurant)
+    if max_price_band is not None:
+        query = query.filter(Restaurant.price_band <= max_price_band)
 
-    return matching_restaurants
+    total = query.count()
+    restaurants = (
+        query.order_by(Restaurant.id.asc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "page": offset // limit + 1,
+        "total_pages": (total + limit - 1) // limit,
+        "results": [
+            {
+                "id": restaurant.id,
+                "name": restaurant.name,
+                "city": restaurant.city,
+                "cuisine": restaurant.cuisine,
+                "description": restaurant.description,
+                "lat": restaurant.lat,
+                "lng": restaurant.lng,
+                "rating": restaurant.rating,
+                "open_hours": restaurant.open_hours,
+                "is_open": restaurant.is_open,
+                "price_band": restaurant.price_band,
+            }
+            for restaurant in restaurants
+        ],
+    }
 
 
 def get_restaurant_by_id(restaurant_id):

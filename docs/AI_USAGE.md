@@ -25,7 +25,7 @@ The AI assistant supports:
 
 ## 4. Tool Usage
 
-The Agent uses nine MCP tools:
+The Agent uses ten MCP tools:
 
 1. `search_restaurants`
 2. `get_menu`
@@ -39,6 +39,12 @@ The Agent uses nine MCP tools:
 10. `confirm_cancellation`
 
 The AI selects tools based on the user's request. The Commerce API performs business validation and handles authoritative data operations.
+
+`search_restaurants` forwards city, cuisine, rating, open-state, price-band,
+limit, and offset filters to Commerce in one request. Commerce applies the
+filters and pagination in its database query and returns the current page with
+total-result metadata. The MCP tool does not fetch all pages automatically;
+additional results require a subsequent request with a new offset.
 
 ## 5. Human Approval and Validation
 

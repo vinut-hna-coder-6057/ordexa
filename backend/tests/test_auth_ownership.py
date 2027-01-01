@@ -9,12 +9,20 @@ from fastapi.testclient import TestClient
 from app.auth import create_access_token
 from app.database import get_db
 from app.main import app
-from app.models import Base
+from app.models import Base, Order
 from app.services import order_service
 
 
 def _headers(response):
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _authorize_order_simulator(monkeypatch, user):
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "development")
+    monkeypatch.setenv("ORDER_SIMULATOR_ENABLED", "true")
+    monkeypatch.setenv(
+        "ORDER_SIMULATOR_USER_IDS", user.json()["user"]["id"]
+    )
 
 
 def _add_dish(client, headers, dish_id="D0001", quantity=1):
@@ -455,6 +463,7 @@ def test_order_lifecycle_progression_and_terminal_rejection(
     commerce_client, register_user, monkeypatch, test_database
 ):
     user = register_user()
+    _authorize_order_simulator(monkeypatch, user)
     headers = _headers(user)
     assert _add_dish(commerce_client, headers).status_code == 200
     preview = commerce_client.post(
@@ -513,10 +522,78 @@ def test_order_lifecycle_progression_and_terminal_rejection(
         reopened_engine.dispose()
 
 
+def test_order_simulator_feature_flag_authorization_and_read_only_tracking(
+    commerce_client, register_user, monkeypatch, test_database
+):
+    user = register_user("simulator-security@example.test")
+    headers = _headers(user)
+    assert _add_dish(commerce_client, headers).status_code == 200
+    preview = commerce_client.post(
+        "/api/v1/orders/preview", headers=headers,
+        json={"delivery_address": "123 Test Street"},
+    ).json()
+    order = _approve_and_place(commerce_client, headers, preview).json()
+    order_id = order["order_id"]
+
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "development")
+    monkeypatch.delenv("ORDER_SIMULATOR_ENABLED", raising=False)
+    monkeypatch.delenv("ORDER_SIMULATOR_USER_IDS", raising=False)
+    disabled = commerce_client.post(
+        f"/api/v1/orders/{order_id}/advance",
+        headers=headers,
+        json={"status": "delivered"},
+    )
+    assert disabled.status_code == 403
+
+    session = test_database["session_factory"]()
+    assert session.get(Order, order_id).status == "placed"
+    session.close()
+
+    monkeypatch.setenv("ORDER_SIMULATOR_ENABLED", "true")
+    monkeypatch.setenv("ORDER_SIMULATOR_USER_IDS", "some-other-server-authorized-id")
+    denied = commerce_client.post(
+        f"/api/v1/orders/{order_id}/advance", headers=headers
+    )
+    assert denied.status_code == 403
+    session = test_database["session_factory"]()
+    with pytest.raises(PermissionError):
+        order_service.advance_order_status(
+            session, user.json()["user"]["id"], order_id
+        )
+    assert session.get(Order, order_id).status == "placed"
+    session.close()
+
+    monkeypatch.setenv("ORDER_SIMULATOR_USER_IDS", user.json()["user"]["id"])
+    for _ in range(2):
+        tracked = commerce_client.get(
+            f"/api/v1/orders/{order_id}", headers=headers
+        )
+        assert tracked.status_code == 200
+        assert tracked.json()["status"] == "placed"
+    session = test_database["session_factory"]()
+    assert session.get(Order, order_id).status == "placed"
+    session.close()
+
+    allowed = commerce_client.post(
+        f"/api/v1/orders/{order_id}/advance", headers=headers
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["status"] == "accepted"
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "production")
+    production_disabled = commerce_client.post(
+        f"/api/v1/orders/{order_id}/advance", headers=headers
+    )
+    assert production_disabled.status_code == 403
+    assert commerce_client.get(
+        f"/api/v1/orders/{order_id}", headers=headers
+    ).json()["status"] == "accepted"
+
+
 def test_order_simulator_rejects_closed_restaurant_and_cancel_rules(
     commerce_client, register_user, monkeypatch
 ):
     user = register_user()
+    _authorize_order_simulator(monkeypatch, user)
     headers = _headers(user)
     assert _add_dish(commerce_client, headers).status_code == 200
     preview = commerce_client.post(
@@ -547,9 +624,10 @@ def test_order_simulator_rejects_closed_restaurant_and_cancel_rules(
 
 
 def test_accepted_order_can_be_cancelled_but_preparing_cannot(
-    commerce_client, register_user
+    commerce_client, register_user, monkeypatch
 ):
     user = register_user()
+    _authorize_order_simulator(monkeypatch, user)
     headers = _headers(user)
     assert _add_dish(commerce_client, headers).status_code == 200
     preview = commerce_client.post(
@@ -567,9 +645,16 @@ def test_accepted_order_can_be_cancelled_but_preparing_cannot(
     assert cancelled.json()["status"] == "cancelled"
 
 
-def test_user_cannot_advance_another_users_order(commerce_client, register_user):
+def test_user_cannot_advance_another_users_order(
+    commerce_client, register_user, monkeypatch
+):
     user_a = register_user("lifecycle-a@example.test")
     user_b = register_user("lifecycle-b@example.test")
+    _authorize_order_simulator(monkeypatch, user_a)
+    monkeypatch.setenv(
+        "ORDER_SIMULATOR_USER_IDS",
+        f"{user_a.json()['user']['id']},{user_b.json()['user']['id']}",
+    )
     headers_a, headers_b = _headers(user_a), _headers(user_b)
     assert _add_dish(commerce_client, headers_a).status_code == 200
     preview = commerce_client.post(

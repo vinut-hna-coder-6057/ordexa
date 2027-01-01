@@ -6,6 +6,7 @@ from app.services.restaurant_service import (
     get_restaurant_by_id,
     get_restaurant_menu
 )
+from app.auth import DatabaseSession
 
 router = APIRouter(
     prefix="/api/v1/restaurants",
@@ -15,26 +16,25 @@ router = APIRouter(
 
 @router.get("")
 def list_restaurants(
-    city: str | None = None,
-    cuisine: str | None = None,
+    db: DatabaseSession,
+    city: str | None = Query(default=None, min_length=1, max_length=100),
+    cuisine: str | None = Query(default=None, min_length=1, max_length=100),
     is_open: bool | None = None,
     min_rating: float | None = Query(default=None, ge=0, le=5),
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0)
+    offset: int = Query(default=0, ge=0),
+    max_price_band: int | None = Query(default=None, ge=1, le=4),
 ):
-    restaurants = search_restaurants(
+    return search_restaurants(
+        db,
         city=city,
         cuisine=cuisine,
         is_open=is_open,
-        min_rating=min_rating
+        min_rating=min_rating,
+        max_price_band=max_price_band,
+        limit=limit,
+        offset=offset,
     )
-
-    return {
-        "total": len(restaurants),
-        "limit": limit,
-        "offset": offset,
-        "results": restaurants[offset:offset + limit]
-    }
 
 
 @router.get("/{restaurant_id}")

@@ -59,11 +59,14 @@ async def search_restaurants(
     min_rating: float = 0,
     open_only: bool = False,
     max_price_band: int = 4,
-    limit: int = 10
+    limit: int = 10,
+    offset: int = 0,
+    is_open: bool | None = None,
 ) -> dict:
     """
     Search Ordexa restaurants by city, cuisine, minimum rating, restaurant
-    open status, and broad restaurant price band. The restaurant open status
+    open status, and maximum restaurant price band. Results are filtered and
+    paginated by Commerce in one request. The restaurant open status
     does not establish availability of any individual dish. A price band is
     not a dish price or order total; inspect menu results for actual dish
     prices and dietary/allergen metadata.
@@ -77,66 +80,50 @@ async def search_restaurants(
 
     if not 1 <= limit <= 50:
         raise ValueError("Limit must be between 1 and 50")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise ValueError("Offset must be a non-negative integer")
+    if open_only and is_open is False:
+        raise ValueError("open_only and is_open=false cannot be used together")
 
-    restaurants = []
+    params: dict[str, str | int | float | bool] = {
+        "limit": limit,
+        "offset": offset,
+    }
+    if city.strip():
+        params["city"] = city.strip()
+    if cuisine.strip():
+        params["cuisine"] = cuisine.strip()
+    if min_rating > 0:
+        params["min_rating"] = min_rating
+    if max_price_band < 4:
+        params["max_price_band"] = max_price_band
+    selected_open_state = is_open if is_open is not None else (True if open_only else None)
+    if selected_open_state is not None:
+        params["is_open"] = selected_open_state
 
     try:
         async with httpx.AsyncClient(timeout=15, headers=_commerce_headers()) as client:
-            offset = 0
-            while True:
-                response = await client.get(
-                    f"{API_BASE_URL}/api/v1/restaurants",
-                    params={"limit": 100, "offset": offset},
-                )
-                response.raise_for_status()
-                payload = response.json()
-
-                if isinstance(payload, list):
-                    restaurants = payload
-                    break
-
-                if not isinstance(payload, dict):
-                    raise ValueError("Unexpected restaurant search response")
-
-                # The Commerce API returns a paginated `results` envelope.
-                # Keep accepting `restaurants` for older API response shapes.
-                page = payload.get("restaurants", payload.get("results"))
-                if not isinstance(page, list):
-                    raise ValueError("Unexpected restaurant search response")
-
-                restaurants.extend(page)
-                total = payload.get("total")
-                if not page or total is None or len(restaurants) >= total:
-                    break
-
-                offset += len(page)
+            response = await client.get(
+                f"{API_BASE_URL}/api/v1/restaurants",
+                params=params,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+                raise ValueError("Unexpected restaurant search response")
     except Exception:
         logger.exception("MCP tool search_restaurants failed")
         raise
 
-    results = []
-
-    for restaurant in restaurants:
-        if city and city.casefold() not in restaurant["city"].casefold():
-            continue
-
-        if cuisine and cuisine.casefold() not in restaurant["cuisine"].casefold():
-            continue
-
-        if restaurant["rating"] < min_rating:
-            continue
-
-        if open_only and not restaurant["is_open"]:
-            continue
-
-        if restaurant["price_band"] > max_price_band:
-            continue
-
-        results.append(restaurant)
-
+    results = payload["results"]
     return {
-        "count": min(len(results), limit),
-        "restaurants": results[:limit]
+        "count": len(results),
+        "restaurants": results,
+        "total": payload["total"],
+        "limit": payload["limit"],
+        "offset": payload["offset"],
+        "page": payload["page"],
+        "total_pages": payload["total_pages"],
     }
 
 

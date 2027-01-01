@@ -12,7 +12,10 @@ from app.models import (
     PendingOrderConfirmation,
     UserProfile,
 )
-from app.config import cancellation_confirmation_ttl_seconds
+from app.config import (
+    cancellation_confirmation_ttl_seconds,
+    order_simulator_authorized,
+)
 from app.services import cart_service
 from app.services.approval_service import approval_fingerprint, profile_snapshot
 from app.services.eta_service import estimate_delivery_eta, estimate_to_dict, resolve_destination
@@ -450,7 +453,10 @@ def confirm_cancellation(db, user_id, order_id, confirmation_id):
 
 
 def advance_order_status(db, user_id, order_id):
-    """Advance an owned order by one deterministic simulator step."""
+    """Advance an owned order for an explicitly authorized demo user only."""
+    if not order_simulator_authorized(user_id):
+        raise PermissionError("Order simulator is not enabled for this account")
+
     order = db.query(Order).filter(
         Order.order_id == order_id,
         Order.user_id == user_id,

@@ -5,6 +5,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, get_db
 from app.main import app
+from app.data.loader import load_restaurants
+from app.models import Restaurant
 
 
 @pytest.fixture
@@ -15,6 +17,9 @@ def test_database(tmp_path):
     )
     Base.metadata.create_all(engine)
     TestSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with TestSession() as session:
+        session.add_all(Restaurant(**restaurant) for restaurant in load_restaurants())
+        session.commit()
 
     def override_get_db():
         session = TestSession()

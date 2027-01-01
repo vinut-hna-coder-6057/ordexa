@@ -5,10 +5,7 @@ import os
 from collections import Counter
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from app.data.loader import DATA_DIRECTORY, load_dishes, load_restaurants
-from app.main import app
 
 
 RESTAURANT_FIELDS = {
@@ -61,40 +58,40 @@ def test_bundled_dish_dataset_integrity():
         assert isinstance(row["allergens"], list)
 
 
-def test_api_returns_official_records_and_filters():
+def test_api_returns_official_records_and_filters(commerce_client):
     restaurants = {row["id"]: row for row in load_restaurants()}
     dishes = {row["id"]: row for row in load_dishes()}
-    with TestClient(app) as client:
-        found = client.get("/api/v1/restaurants", params={"city": "Bengaluru"}).json()
-        assert found["total"] == 20
-        expected_restaurant = restaurants[found["results"][0]["id"]]
-        assert found["results"][0] == expected_restaurant
-        dish_list = client.get(
-            "/api/v1/dishes", params={"veg_type": "veg", "max_price": 300}
-        ).json()
-        assert all(row["veg_type"] == "veg" and row["price"] <= 300 for row in dish_list["results"])
-        dish_id = dish_list["results"][0]["id"]
-        assert client.get(f"/api/v1/dishes/{dish_id}").json() == dishes[dish_id]
-        menu = client.get("/api/v1/restaurants/R001/menu").json()
-        expected_menu = [row for row in load_dishes() if row["restaurant_id"] == "R001"]
-        assert menu["total"] == 25
-        assert menu["dishes"] == expected_menu
+    found = commerce_client.get(
+        "/api/v1/restaurants", params={"city": "Bengaluru"}
+    ).json()
+    assert found["total"] == 20
+    expected_restaurant = restaurants[found["results"][0]["id"]]
+    assert found["results"][0] == expected_restaurant
+    dish_list = commerce_client.get(
+        "/api/v1/dishes", params={"veg_type": "veg", "max_price": 300}
+    ).json()
+    assert all(row["veg_type"] == "veg" and row["price"] <= 300 for row in dish_list["results"])
+    dish_id = dish_list["results"][0]["id"]
+    assert commerce_client.get(f"/api/v1/dishes/{dish_id}").json() == dishes[dish_id]
+    menu = commerce_client.get("/api/v1/restaurants/R001/menu").json()
+    expected_menu = [row for row in load_dishes() if row["restaurant_id"] == "R001"]
+    assert menu["total"] == 25
+    assert menu["dishes"] == expected_menu
 
 
-def test_supported_cities_and_no_match_filters_are_explicit_in_commerce():
+def test_supported_cities_and_no_match_filters_are_explicit_in_commerce(commerce_client):
     cities = {row["city"] for row in load_restaurants()}
     assert cities == {"Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"}
-    with TestClient(app) as client:
-        unsupported_city = client.get(
-            "/api/v1/restaurants", params={"city": "West Godavari"}
-        ).json()
-        existing_city = client.get(
-            "/api/v1/restaurants", params={"city": "Hyderabad"}
-        ).json()
-        no_filter_match = client.get(
-            "/api/v1/restaurants",
-            params={"city": "Hyderabad", "cuisine": "not-a-catalog-cuisine"},
-        ).json()
+    unsupported_city = commerce_client.get(
+        "/api/v1/restaurants", params={"city": "West Godavari"}
+    ).json()
+    existing_city = commerce_client.get(
+        "/api/v1/restaurants", params={"city": "Hyderabad"}
+    ).json()
+    no_filter_match = commerce_client.get(
+        "/api/v1/restaurants",
+        params={"city": "Hyderabad", "cuisine": "not-a-catalog-cuisine"},
+    ).json()
     assert unsupported_city["total"] == 0
     assert existing_city["total"] > 0
     assert no_filter_match["total"] == 0

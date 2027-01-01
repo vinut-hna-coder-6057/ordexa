@@ -5,12 +5,43 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import load_environment
+from app.config import (
+    load_environment,
+    order_simulator_authorized,
+    order_simulator_enabled,
+)
 from app.security import create_access_token, decode_access_token, jwt_secret
 
 
 def _valid_secret():
     return secrets.token_urlsafe(48)
+
+
+def test_order_simulator_defaults_off_and_cannot_be_enabled_in_production(
+    monkeypatch,
+):
+    monkeypatch.delenv("ORDER_SIMULATOR_ENABLED", raising=False)
+    monkeypatch.delenv("ORDER_SIMULATOR_USER_IDS", raising=False)
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "development")
+    assert order_simulator_enabled() is False
+    assert order_simulator_authorized("demo-user") is False
+
+    monkeypatch.setenv("ORDER_SIMULATOR_ENABLED", "true")
+    monkeypatch.setenv("ORDER_SIMULATOR_USER_IDS", "demo-user")
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "production")
+    assert order_simulator_enabled() is False
+    assert order_simulator_authorized("demo-user") is False
+
+
+def test_order_simulator_requires_server_configured_allowlist(
+    monkeypatch,
+):
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "development")
+    monkeypatch.setenv("ORDER_SIMULATOR_ENABLED", "true")
+    monkeypatch.setenv("ORDER_SIMULATOR_USER_IDS", "demo-user,another-demo")
+    assert order_simulator_enabled() is True
+    assert order_simulator_authorized("demo-user") is True
+    assert order_simulator_authorized("ordinary-user") is False
 
 
 def test_root_env_secret_is_shared_by_commerce_agent_and_mcp(monkeypatch, tmp_path):

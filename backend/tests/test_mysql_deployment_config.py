@@ -62,6 +62,7 @@ def test_render_blueprint_has_three_services_and_shared_configuration():
     assert "preDeployCommand" not in commerce
     assert commerce["startCommand"].endswith("--port $PORT")
     assert commerce["healthCheckPath"] == "/api/v1/ready"
+    assert commerce_vars["ORDER_SIMULATOR_ENABLED"]["value"] == "false"
     assert agent["startCommand"].endswith("--port $PORT")
     assert agent["healthCheckPath"] == "/api/v1/assistant/ready"
     assert "disk" not in agent
@@ -189,6 +190,8 @@ def test_alembic_compiles_full_chain_for_tidb_mysql_without_connecting(tmp_path)
     assert result.returncode == 0, "MySQL offline migration compilation failed."
     assert "CREATE TABLE users" in result.stdout
     assert "CREATE TABLE evaluation_token_rate_limits" in result.stdout
+    assert "CREATE TABLE restaurants" in result.stdout
+    assert result.stdout.count("INSERT INTO restaurants") == 120
     assert "ck_orders_status" in result.stdout
     assert "CHECK" in result.stdout
     assert "0005_evaluation_token_rate_limit" in result.stdout

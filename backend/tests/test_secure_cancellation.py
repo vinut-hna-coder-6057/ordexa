@@ -64,12 +64,17 @@ def test_cancellation_preview_confirm_and_replay(
 
 
 def test_cancellation_is_user_isolated_and_order_status_is_stale_checked(
-    commerce_client, register_user
+    commerce_client, register_user, monkeypatch
 ):
     user_a = register_user("cancel-a@example.test")
     user_b = register_user("cancel-b@example.test")
     headers_a = _headers(user_a)
     headers_b = _headers(user_b)
+    monkeypatch.setenv("ORDEXA_ENVIRONMENT", "development")
+    monkeypatch.setenv("ORDER_SIMULATOR_ENABLED", "true")
+    monkeypatch.setenv(
+        "ORDER_SIMULATOR_USER_IDS", user_a.json()["user"]["id"]
+    )
     order_id = _place_order(commerce_client, headers_a)
 
     preview = commerce_client.post(

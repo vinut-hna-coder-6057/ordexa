@@ -6,7 +6,7 @@ Ordexa uses separate Commerce and Agent FastAPI services plus an MCP ASGI servic
 
 - **Commerce API:** Authentication, user profiles, restaurants, dishes, carts and orders.
 - **Agent API:** AI conversations, streaming responses and assistant health checks.
-- **Remote MCP:** The nine commerce tools over authenticated Streamable HTTP, separate from the Agent's stdio MCP subprocess.
+- **Remote MCP:** The ten commerce tools over authenticated Streamable HTTP, separate from the Agent's stdio MCP subprocess.
 
 Base URLs:
 
@@ -31,6 +31,16 @@ Base path: `/api/v1`
 | GET | `/health` | Check Commerce API health |
 | GET | `/ready` | Check database connectivity and migration readiness |
 
+Commerce migrations are not applied automatically at startup or by the Render
+blueprint. Run `python -m alembic upgrade head` once from `backend` using the
+Commerce database configuration before deploying code that needs a new revision.
+Do not run the migration concurrently from multiple service instances. Readiness
+requires the database revision to match the running code's Alembic head; the old
+code is unready after migration and the new code is unready before migration.
+Coordinate both steps in a controlled maintenance/cutover window. Back up and
+rehearse changes against TiDB-compatible staging; local SQLite migration tests
+do not establish TiDB compatibility.
+
 ### Authentication
 
 | Method | Endpoint | Purpose |
@@ -53,7 +63,15 @@ Base path: `/api/v1`
 | GET | `/restaurants/{restaurant_id}` | Retrieve restaurant details |
 | GET | `/restaurants/{restaurant_id}/menu` | Retrieve a restaurant's menu |
 
-Restaurant search supports city, cuisine, open status, minimum rating, limit and offset.
+Restaurant search supports optional `city`, `cuisine`, `is_open`, `min_rating`
+(0–5), and `max_price_band` (1–4) filters. All supplied filters are combined
+with AND semantics. Pagination uses `limit` (default 20, maximum 100) and
+`offset` (default 0); results are ordered by restaurant ID. The response
+includes `results`, `total`, `limit`, `offset`, `page`, and `total_pages`.
+Filtering, total counting, ordering, and pagination run in the Commerce
+database query. The MCP `search_restaurants` tool forwards filters and the
+requested page in a single Commerce request; it does not fetch later pages
+automatically. Use `offset` to request another page.
 
 ### Dishes
 
@@ -86,7 +104,15 @@ Dish filters include city, vegetarian type, maximum price, Jain-friendly status,
 | GET | `/orders/{order_id}` | Retrieve order details and status |
 | POST | `/orders/{order_id}/cancellation-preview` | Create a server-side cancellation preview and confirmation token |
 | POST | `/orders/{order_id}/cancellation-confirmation` | Consume the token and cancel only if ownership and status are still valid |
-| POST | `/orders/{order_id}/advance` | Advance the order status through the simulator |
+| POST | `/orders/{order_id}/advance` | Demo-only status advancement; disabled by default and unavailable in production |
+
+The simulator is not exposed as an MCP/Agent tool. In a non-production demo,
+Commerce must be configured with `ORDER_SIMULATOR_ENABLED=true` and a
+comma-separated `ORDER_SIMULATOR_USER_IDS` server-side allowlist. Access is
+checked against the authenticated account ID, then the existing order-owner
+check is applied. Production mode forces the simulator off, even if the flag
+is accidentally set to `true`. Tracking (`GET /orders/{order_id}`) remains
+read-only and available to authenticated owners.
 
 ### Evaluation
 
