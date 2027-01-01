@@ -1,7 +1,5 @@
 
 from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy.orm import selectinload
-from app.models import Order
 from app.config import order_simulator_authorized
 
 from app.schemas.order import (
@@ -29,14 +27,7 @@ router = APIRouter(
 @router.get("", response_model=list[OrderResponse])
 def list_orders(user: CurrentUser, db: DatabaseSession):
     """Return only the authenticated user's orders, newest first."""
-    orders = (
-        db.query(Order)
-        .options(selectinload(Order.items))
-        .filter(Order.user_id == user.id)
-        .order_by(Order.created_at.desc())
-        .all()
-    )
-    return [order_service._order_response(order) for order in orders]
+    return order_service.list_orders(db, user.id)
 
 
 @router.post(

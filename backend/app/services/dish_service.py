@@ -68,6 +68,33 @@ def search_dishes(
     return matching_dishes
 
 
+def search_dishes_page(
+    *,
+    city=None,
+    veg_type=None,
+    max_price=None,
+    jain_friendly=None,
+    spice_level=None,
+    exclude_allergens=None,
+    limit=20,
+    offset=0,
+):
+    dishes = search_dishes(
+        city=city,
+        veg_type=veg_type,
+        max_price=max_price,
+        jain_friendly=jain_friendly,
+        spice_level=spice_level,
+        exclude_allergens=exclude_allergens,
+    )
+    return {
+        "total": len(dishes),
+        "limit": limit,
+        "offset": offset,
+        "results": dishes[offset:offset + limit],
+    }
+
+
 def get_dish_by_id(dish_id):
     for dish in load_dishes():
         if dish["id"] == dish_id:

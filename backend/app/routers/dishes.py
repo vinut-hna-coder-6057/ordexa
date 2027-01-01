@@ -1,10 +1,7 @@
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.services.dish_service import (
-    search_dishes,
-    get_dish_by_id
-)
+from app.services.dish_service import get_dish_by_id, search_dishes_page
 
 router = APIRouter(
     prefix="/api/v1/dishes",
@@ -26,21 +23,16 @@ def list_dishes(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0)
 ):
-    dishes = search_dishes(
+    return search_dishes_page(
         city=city,
         veg_type=veg_type,
         max_price=max_price,
         jain_friendly=jain_friendly,
         spice_level=spice_level,
-        exclude_allergens=exclude_allergens
+        exclude_allergens=exclude_allergens,
+        limit=limit,
+        offset=offset,
     )
-
-    return {
-        "total": len(dishes),
-        "limit": limit,
-        "offset": offset,
-        "results": dishes[offset:offset + limit]
-    }
 
 
 @router.get("/{dish_id}")

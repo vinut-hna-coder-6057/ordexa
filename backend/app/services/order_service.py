@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from secrets import token_urlsafe
 
+from sqlalchemy.orm import selectinload
+
 from app.data.loader import load_dishes, load_restaurants
 from app.models import (
     Cart,
@@ -116,6 +118,17 @@ def _order_response(order):
         "eta_available": order.eta_minutes is not None,
         "eta_unavailable_reason": order.eta_unavailable_reason,
     }
+
+
+def list_orders(db, user_id):
+    orders = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.user_id == user_id)
+        .order_by(Order.created_at.desc())
+        .all()
+    )
+    return [_order_response(order) for order in orders]
 
 
 def preview_order(

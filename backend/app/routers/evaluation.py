@@ -1,16 +1,13 @@
-from uuid import uuid4
-
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.auth import create_access_token
 from app.auth import DatabaseSession
 from app.evaluation.token_rate_limit import (
     consume_evaluation_token_quota,
     rate_limit_settings,
 )
-from app.models import Cart, User, UserProfile
 from app.schemas.user import EvaluationTokenRequest, EvaluationTokenResponse
+from app.services.evaluation_service import issue_evaluation_token
 
 
 router = APIRouter(prefix="/api/eval", tags=["Evaluation"])
@@ -43,22 +40,11 @@ def create_evaluation_token(
             headers={"Retry-After": str(window_seconds)},
         )
 
-    user = User(
-        email=f"eval-{uuid4()}@ordexa.invalid",
-        is_evaluation=True,
-        profile=UserProfile(
-            full_name="Evaluation User",
-            # Evaluation identities need a clearly synthetic, complete address
-            # so checkout preview and acknowledgement behavior can be observed.
-            delivery_address=f"1 Evaluation Test Street, {request.city}",
-            city=request.city,
-            dietary_preference=request.diet,
-            allergens=request.allergens,
-            default_order_budget=request.budget,
-        ),
-        cart=Cart(),
+    token = issue_evaluation_token(
+        db,
+        city=request.city,
+        diet=request.diet,
+        allergens=request.allergens,
+        budget=request.budget,
     )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return EvaluationTokenResponse(token=create_access_token(user.id))
+    return EvaluationTokenResponse(token=token)
